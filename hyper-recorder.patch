@@ -1,0 +1,1295 @@
+diff --git a/Hyper_Launcher_v3/src/main/AndroidManifest.xml b/Hyper_Launcher_v3/src/main/AndroidManifest.xml
+index 09c8c76..9038411 100644
+--- a/Hyper_Launcher_v3/src/main/AndroidManifest.xml
++++ b/Hyper_Launcher_v3/src/main/AndroidManifest.xml
+@@ -29,6 +29,7 @@
+         tools:ignore="ForegroundServicesPolicy" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+         tools:ignore="PackageVisibilityPolicy,QueryAllPackagesPermission" />
+ 
+@@ -138,6 +139,20 @@
+                 android:value="horizon_android" />
+         </activity>
+ 
++        <activity
++            android:name="com.ashmeet.hyperlauncher.recorder.CaptureConsentActivity"
++            android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|keyboard|navigation|uiMode"
++            android:excludeFromRecents="true"
++            android:exported="false"
++            android:process=":game"
++            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
++
++        <service
++            android:name="com.ashmeet.hyperlauncher.recorder.RecordingCaptureService"
++            android:exported="false"
++            android:foregroundServiceType="mediaProjection"
++            android:process=":game" />
++
+         <provider
+             android:name="com.ashmeet.hyperlauncher.scoped.FolderProvider"
+             android:authorities="@string/storageProviderAuthorities"
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/game/GameView.java b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/game/GameView.java
+index 4370c49..900b1d7 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/game/GameView.java
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/game/GameView.java
+@@ -34,6 +34,7 @@ import android.graphics.Paint;
+ import android.graphics.Rect;
+ import android.os.Handler;
+ import android.os.HandlerThread;
++import android.os.SystemClock;
+ import android.view.PixelCopy;
+ import android.view.SurfaceView;
+ import android.view.TextureView;
+@@ -470,7 +471,12 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+             mRecorderHandler = new Handler(mRecorderThread.getLooper());
+         }
+ 
++        final Handler handler = mRecorderHandler;
++        final double frameIntervalMs = 1000.0 / SurfaceRecorderHook.getFrameRate();
++
+         final Runnable captureRunnable = new Runnable() {
++            private double mNextFrameAt = SystemClock.uptimeMillis();
++
+             @SuppressLint("ObsoleteSdkInt")
+             @Override
+             public void run() {
+@@ -483,24 +489,18 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+                         SurfaceView sv = (SurfaceView) mSurface;
+                         if (sv.getHolder() != null && sv.getHolder().getSurface() != null && sv.getHolder().getSurface().isValid()) {
+                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+-                                int w = sv.getWidth() > 0 ? sv.getWidth() : (targetWidth > 0 ? targetWidth : 1280);
+-                                int h = sv.getHeight() > 0 ? sv.getHeight() : (targetHeight > 0 ? targetHeight : 720);
+-                                if (mRecorderBitmap == null || mRecorderBitmap.getWidth() != w || mRecorderBitmap.getHeight() != h) {
+-                                    if (mRecorderBitmap != null) {
+-                                        mRecorderBitmap.recycle();
+-                                    }
+-                                    mRecorderBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+-                                }
+-                                PixelCopy.request(sv, mRecorderBitmap, copyResult -> {
+-                                    if (copyResult == PixelCopy.SUCCESS && mRecorderBitmap != null) {
++                                // PixelCopy scales into the bitmap, so copy at recording size only
++                                final Bitmap frame = obtainRecorderBitmap(targetWidth, targetHeight);
++                                PixelCopy.request(sv, frame, copyResult -> {
++                                    if (copyResult == PixelCopy.SUCCESS && mIsRecordingCaptureActive) {
+                                         try {
+-                                            mRecorderBitmap.setHasAlpha(false);
++                                            frame.setHasAlpha(false);
+                                             Canvas canvas;
+ 
+                                             canvas = targetSurface.lockHardwareCanvas();
+                                             if (canvas != null) {
+                                                 canvas.drawColor(Color.BLACK);
+-                                                canvas.drawBitmap(mRecorderBitmap, null, new Rect(0, 0, canvas.getWidth(), canvas.getHeight()), mRecorderPaint);
++                                                canvas.drawBitmap(frame, null, new Rect(0, 0, canvas.getWidth(), canvas.getHeight()), mRecorderPaint);
+                                                 if (mCursorView != null && mCursorView.getVisibility() == View.VISIBLE) {
+                                                     float scaleX = (float) canvas.getWidth() / (float) getWindowWidth();
+                                                     float scaleY = (float) canvas.getHeight() / (float) getWindowHeight();
+@@ -513,14 +513,15 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+                                         }
+                                     }
+                                     scheduleNextFrame();
+-                                }, mRecorderHandler);
++                                }, handler);
+                                 return;
+                             }
+                         }
+                     } else if (mSurface instanceof TextureView) {
+                         TextureView tv = (TextureView) mSurface;
+                         if (tv.isAvailable()) {
+-                            Bitmap bitmap = tv.getBitmap();
++                            // Reuse one recording-sized bitmap instead of allocating a full-screen one per frame
++                            Bitmap bitmap = tv.getBitmap(obtainRecorderBitmap(targetWidth, targetHeight));
+                             if (bitmap != null) {
+                                 try {
+                                     bitmap.setHasAlpha(false);
+@@ -543,7 +544,6 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+                                 } catch (Exception e) {
+                                     Log.e("GameViewRecorder", "Error rendering TextureView frame", e);
+                                 }
+-                                bitmap.recycle();
+                             }
+                         }
+                     }
+@@ -555,8 +555,11 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+             }
+ 
+             private void scheduleNextFrame() {
+-                if (mIsRecordingCaptureActive && mRecorderHandler != null) {
+-                    mRecorderHandler.postDelayed(this, 16);
++                if (mIsRecordingCaptureActive) {
++                    // Pace from the previous deadline so capture time is not added to the interval
++                    long earliest = SystemClock.uptimeMillis() + 2;
++                    mNextFrameAt = Math.max(mNextFrameAt + frameIntervalMs, earliest);
++                    handler.postAtTime(this, (long) mNextFrameAt);
+                 }
+             }
+         };
+@@ -564,6 +567,15 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+         mRecorderHandler.post(captureRunnable);
+     }
+ 
++    private Bitmap obtainRecorderBitmap(int width, int height) {
++        Bitmap bitmap = mRecorderBitmap;
++        if (bitmap == null || bitmap.getWidth() != width || bitmap.getHeight() != height) {
++            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
++            mRecorderBitmap = bitmap;
++        }
++        return bitmap;
++    }
++
+     private void stopRecorderCaptureLoop() {
+         mIsRecordingCaptureActive = false;
+         if (mRecorderHandler != null) {
+@@ -574,9 +586,7 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+             mRecorderThread.quitSafely();
+             mRecorderThread = null;
+         }
+-        if (mRecorderBitmap != null) {
+-            mRecorderBitmap.recycle();
+-            mRecorderBitmap = null;
+-        }
++        // Not recycled here: the capture thread may still be using it
++        mRecorderBitmap = null;
+     }
+ }
+\ No newline at end of file
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/CaptureConsentActivity.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/CaptureConsentActivity.kt
+new file mode 100644
+index 0000000..76e2464
+--- /dev/null
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/CaptureConsentActivity.kt
+@@ -0,0 +1,55 @@
++package com.ashmeet.hyperlauncher.recorder
++
++import android.Manifest
++import android.content.pm.PackageManager
++import android.media.projection.MediaProjectionConfig
++import android.media.projection.MediaProjectionManager
++import android.os.Build
++import android.os.Bundle
++import android.widget.Toast
++import androidx.activity.ComponentActivity
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.core.content.ContextCompat
++import com.ashmeet.hyperlauncher.screens.settings.preferences.LauncherPreferences
++
++/** Invisible screen that asks for the capture permissions, then starts the recording service. */
++class CaptureConsentActivity : ComponentActivity() {
++
++    private val audioPermission =
++        registerForActivityResult(ActivityResultContracts.RequestPermission()) { requestCapture() }
++
++    private val capture =
++        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
++            val data = result.data
++            if (result.resultCode == RESULT_OK && data != null) {
++                ContextCompat.startForegroundService(
++                    this, RecordingCaptureService.createIntent(this, result.resultCode, data)
++                )
++            } else {
++                Toast.makeText(this, "Recording cancelled", Toast.LENGTH_SHORT).show()
++            }
++            finish()
++        }
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        if (savedInstanceState != null) return
++
++        val needsAudio = LauncherPreferences.PREF_RECORD_GAME_AUDIO || LauncherPreferences.PREF_RECORD_MIC_SOUND
++        val hasAudio = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
++                PackageManager.PERMISSION_GRANTED
++        if (needsAudio && !hasAudio) audioPermission.launch(Manifest.permission.RECORD_AUDIO)
++        else requestCapture()
++    }
++
++    private fun requestCapture() {
++        val manager = getSystemService(MediaProjectionManager::class.java)
++        val intent =
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++                manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
++            } else {
++                manager.createScreenCaptureIntent()
++            }
++        capture.launch(intent)
++    }
++}
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/GameAudioRecorder.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/GameAudioRecorder.kt
+new file mode 100644
+index 0000000..7c77722
+--- /dev/null
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/GameAudioRecorder.kt
+@@ -0,0 +1,247 @@
++package com.ashmeet.hyperlauncher.recorder
++
++import android.annotation.SuppressLint
++import android.media.AudioFormat
++import android.media.AudioPlaybackCaptureConfiguration
++import android.media.AudioRecord
++import android.media.MediaCodec
++import android.media.MediaCodecInfo
++import android.media.MediaFormat
++import android.media.MediaMuxer
++import android.media.MediaRecorder
++import android.media.audiofx.NoiseSuppressor
++import android.media.projection.MediaProjection
++import android.os.Build
++import android.os.Process
++import android.util.Log
++import androidx.annotation.RequiresApi
++import java.io.File
++import java.nio.ByteOrder
++
++/**
++ * Records the game's own audio (and optionally the microphone) into an AAC file.
++ * The game audio is captured digitally, so it works with headphones.
++ * The caller must hold RECORD_AUDIO.
++ */
++@RequiresApi(Build.VERSION_CODES.Q)
++@SuppressLint("MissingPermission")
++class GameAudioRecorder(
++    projection: MediaProjection,
++    private val outputFile: File,
++    useMic: Boolean,
++    noiseReduction: Boolean
++) {
++    private val gameRecord: AudioRecord
++    private var micRecord: AudioRecord? = null
++    private var noiseSuppressor: NoiseSuppressor? = null
++    private val encoder: MediaCodec
++    private val muxer: MediaMuxer
++
++    private val thread = Thread({ record() }, "GameAudioRecorder")
++
++    @Volatile
++    private var running = true
++
++    @Volatile
++    private var hasData = false
++
++    private var muxerStarted = false
++    private var trackIndex = -1
++
++    init {
++        val captureConfig = AudioPlaybackCaptureConfiguration.Builder(projection)
++            .addMatchingUid(Process.myUid())
++            .build()
++        gameRecord = AudioRecord.Builder()
++            .setAudioPlaybackCaptureConfig(captureConfig)
++            .setAudioFormat(pcmFormat(AudioFormat.CHANNEL_IN_STEREO))
++            .setBufferSizeInBytes(bufferSize(AudioFormat.CHANNEL_IN_STEREO))
++            .build()
++
++        var createdEncoder: MediaCodec? = null
++        try {
++            check(gameRecord.state == AudioRecord.STATE_INITIALIZED) { "Game audio capture unavailable" }
++            if (useMic) openMicrophone(noiseReduction)
++
++            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, 2).apply {
++                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
++                setInteger(MediaFormat.KEY_BIT_RATE, 160_000)
++                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, CHUNK_FRAMES * 4)
++            }
++            createdEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
++            createdEncoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
++            encoder = createdEncoder
++            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
++        } catch (e: Exception) {
++            createdEncoder?.release()
++            releaseInputs()
++            throw e
++        }
++    }
++
++    fun start() {
++        try {
++            encoder.start()
++            gameRecord.startRecording()
++            check(gameRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Game audio capture did not start" }
++            micRecord?.startRecording()
++            thread.start()
++        } catch (e: Exception) {
++            releaseAll()
++            throw e
++        }
++    }
++
++    fun requestStop() {
++        running = false
++    }
++
++    /** Blocks until the file is finished. Returns true if it holds usable audio. */
++    fun awaitStop(): Boolean {
++        requestStop()
++        thread.join(1500)
++        if (thread.isAlive) {
++            // Unblock a pending read
++            runCatching { gameRecord.stop() }
++            runCatching { micRecord?.stop() }
++            thread.join(1500)
++        }
++        return !thread.isAlive && hasData && outputFile.length() > 0
++    }
++
++    private fun openMicrophone(noiseReduction: Boolean) {
++        try {
++            val source =
++                if (noiseReduction) MediaRecorder.AudioSource.VOICE_COMMUNICATION
++                else MediaRecorder.AudioSource.MIC
++            val record = AudioRecord(
++                source, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
++                AudioFormat.ENCODING_PCM_16BIT, bufferSize(AudioFormat.CHANNEL_IN_MONO)
++            )
++            if (record.state != AudioRecord.STATE_INITIALIZED) {
++                record.release()
++                Log.w(TAG, "Microphone unavailable, recording game audio only")
++                return
++            }
++            micRecord = record
++            if (noiseReduction && NoiseSuppressor.isAvailable()) {
++                noiseSuppressor = NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true }
++            }
++        } catch (e: Exception) {
++            Log.w(TAG, "Microphone setup failed: ${e.message}")
++        }
++    }
++
++    private fun record() {
++        val game = ShortArray(CHUNK_FRAMES * 2)
++        val mic = ShortArray(CHUNK_FRAMES)
++        var totalFrames = 0L
++        try {
++            while (running) {
++                val read = gameRecord.read(game, 0, game.size)
++                if (read <= 0) break
++                val frames = read / 2
++
++                micRecord?.let { record ->
++                    val micFrames = record.read(mic, 0, frames)
++                    for (i in 0 until micFrames) {
++                        game[i * 2] = mix(game[i * 2], mic[i])
++                        game[i * 2 + 1] = mix(game[i * 2 + 1], mic[i])
++                    }
++                }
++
++                val index = awaitInputBuffer()
++                val input = encoder.getInputBuffer(index)!!
++                input.clear()
++                input.order(ByteOrder.nativeOrder()).asShortBuffer().put(game, 0, frames * 2)
++                encoder.queueInputBuffer(index, 0, frames * 4, timeUs(totalFrames), 0)
++                totalFrames += frames
++                drain(false)
++            }
++
++            val index = awaitInputBuffer()
++            encoder.queueInputBuffer(index, 0, 0, timeUs(totalFrames), MediaCodec.BUFFER_FLAG_END_OF_STREAM)
++            drain(true)
++        } catch (e: Exception) {
++            Log.e(TAG, "Audio recording failed", e)
++        } finally {
++            releaseAll()
++        }
++    }
++
++    private fun awaitInputBuffer(): Int {
++        repeat(200) {
++            val index = encoder.dequeueInputBuffer(10_000)
++            if (index >= 0) return index
++            drain(false)
++        }
++        error("Audio encoder stalled")
++    }
++
++    private fun drain(endOfStream: Boolean) {
++        val info = MediaCodec.BufferInfo()
++        var idle = 0
++        while (true) {
++            val index = encoder.dequeueOutputBuffer(info, if (endOfStream) 10_000L else 0L)
++            if (index == MediaCodec.INFO_TRY_AGAIN_LATER) {
++                if (!endOfStream || ++idle > 100) return
++            } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
++                trackIndex = muxer.addTrack(encoder.outputFormat)
++                muxer.start()
++                muxerStarted = true
++            } else if (index >= 0) {
++                val isConfig = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
++                if (!isConfig && info.size > 0 && muxerStarted) {
++                    muxer.writeSampleData(trackIndex, encoder.getOutputBuffer(index)!!, info)
++                    hasData = true
++                }
++                encoder.releaseOutputBuffer(index, false)
++                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
++            }
++        }
++    }
++
++    private fun releaseInputs() {
++        noiseSuppressor?.release()
++        noiseSuppressor = null
++        micRecord?.release()
++        micRecord = null
++        gameRecord.release()
++    }
++
++    private fun releaseAll() {
++        releaseInputs()
++        runCatching { encoder.stop() }
++        encoder.release()
++        if (muxerStarted) {
++            runCatching { muxer.stop() }.onFailure {
++                hasData = false
++                Log.e(TAG, "Could not finish audio file", it)
++            }
++        }
++        runCatching { muxer.release() }
++    }
++
++    private fun mix(a: Short, b: Short): Short =
++        (a + b).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
++
++    private fun timeUs(frames: Long): Long = frames * 1_000_000L / SAMPLE_RATE
++
++    private fun pcmFormat(channelMask: Int): AudioFormat = AudioFormat.Builder()
++        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
++        .setSampleRate(SAMPLE_RATE)
++        .setChannelMask(channelMask)
++        .build()
++
++    private fun bufferSize(channelMask: Int): Int =
++        maxOf(
++            AudioRecord.getMinBufferSize(SAMPLE_RATE, channelMask, AudioFormat.ENCODING_PCM_16BIT) * 4,
++            CHUNK_FRAMES * 16
++        )
++
++    private companion object {
++        const val TAG = "GameAudioRecorder"
++        const val SAMPLE_RATE = 48000
++        const val CHUNK_FRAMES = 1024
++    }
++}
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/Mp4Merger.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/Mp4Merger.kt
+new file mode 100644
+index 0000000..f85a71b
+--- /dev/null
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/Mp4Merger.kt
+@@ -0,0 +1,51 @@
++package com.ashmeet.hyperlauncher.recorder
++
++import android.media.MediaCodec
++import android.media.MediaExtractor
++import android.media.MediaMuxer
++import java.io.File
++import java.nio.ByteBuffer
++
++/** Joins a video-only file and an audio-only file without re-encoding. */
++object Mp4Merger {
++    fun merge(video: File, audio: File, output: File) {
++        val extractors = mutableListOf<MediaExtractor>()
++        var muxer: MediaMuxer? = null
++        try {
++            for (file in listOf(video, audio)) {
++                val extractor = MediaExtractor()
++                extractors.add(extractor)
++                extractor.setDataSource(file.absolutePath)
++                extractor.selectTrack(0)
++            }
++
++            val target = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
++            muxer = target
++            val tracks = extractors.map { target.addTrack(it.getTrackFormat(0)) }
++            target.start()
++
++            val buffer = ByteBuffer.allocate(8 * 1024 * 1024)
++            val info = MediaCodec.BufferInfo()
++            while (true) {
++                // Interleave by timestamp
++                val next = extractors.indices
++                    .filter { extractors[it].sampleTime >= 0 }
++                    .minByOrNull { extractors[it].sampleTime }
++                    ?: break
++                val extractor = extractors[next]
++                val size = extractor.readSampleData(buffer, 0)
++                if (size < 0) break
++                val flags =
++                    if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME
++                    else 0
++                info.set(0, size, extractor.sampleTime, flags)
++                target.writeSampleData(tracks[next], buffer, info)
++                extractor.advance()
++            }
++            target.stop()
++        } finally {
++            runCatching { muxer?.release() }
++            extractors.forEach { it.release() }
++        }
++    }
++}
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingCaptureService.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingCaptureService.kt
+new file mode 100644
+index 0000000..7597259
+--- /dev/null
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingCaptureService.kt
+@@ -0,0 +1,90 @@
++package com.ashmeet.hyperlauncher.recorder
++
++import android.app.NotificationChannel
++import android.app.NotificationManager
++import android.app.Service
++import android.content.Context
++import android.content.Intent
++import android.content.pm.ServiceInfo
++import android.media.projection.MediaProjection
++import android.media.projection.MediaProjectionManager
++import android.os.Build
++import android.os.Handler
++import android.os.IBinder
++import android.os.Looper
++import android.util.Log
++import android.widget.Toast
++import androidx.core.app.NotificationCompat
++import net.ashmeet.hyperlauncher.R
++
++/** Android requires a foreground service while a screen / audio capture is running. */
++class RecordingCaptureService : Service() {
++
++    override fun onBind(intent: Intent?): IBinder? = null
++
++    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
++        try {
++            showNotification()
++
++            val request = intent ?: error("Missing capture request")
++            @Suppress("DEPRECATION")
++            val data = request.getParcelableExtra<Intent>(EXTRA_DATA) ?: error("Missing capture permission")
++            val resultCode = request.getIntExtra(EXTRA_RESULT_CODE, 0)
++            val projection = getSystemService(MediaProjectionManager::class.java)
++                .getMediaProjection(resultCode, data) ?: error("Screen capture unavailable")
++
++            projection.registerCallback(object : MediaProjection.Callback() {
++                override fun onStop() {
++                    RecordingManager.onProjectionStopped(applicationContext, projection)
++                }
++            }, Handler(Looper.getMainLooper()))
++
++            RecordingManager.onCaptureReleased = { stopSelf() }
++            if (!RecordingManager.startRecording(applicationContext, projection = projection)) {
++                projection.stop()
++                if (RecordingManager.recordingState.value is RecordingState.Idle) stopSelf()
++            }
++        } catch (e: Exception) {
++            Log.e(TAG, "Could not start capture", e)
++            Toast.makeText(this, "Failed to start recording: ${e.message}", Toast.LENGTH_LONG).show()
++            stopSelf()
++        }
++        return START_NOT_STICKY
++    }
++
++    override fun onDestroy() {
++        RecordingManager.onCaptureReleased = null
++        super.onDestroy()
++    }
++
++    private fun showNotification() {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            getSystemService(NotificationManager::class.java).createNotificationChannel(
++                NotificationChannel(CHANNEL_ID, "Game recording", NotificationManager.IMPORTANCE_LOW)
++            )
++        }
++        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
++            .setContentTitle("Game recording in progress")
++            .setSmallIcon(R.drawable.notif_icon)
++            .setOngoing(true)
++            .build()
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
++        } else {
++            startForeground(NOTIFICATION_ID, notification)
++        }
++    }
++
++    companion object {
++        private const val TAG = "RecordingCaptureService"
++        private const val CHANNEL_ID = "game_recording"
++        private const val NOTIFICATION_ID = 7421
++        private const val EXTRA_RESULT_CODE = "result_code"
++        private const val EXTRA_DATA = "data"
++
++        fun createIntent(context: Context, resultCode: Int, data: Intent): Intent =
++            Intent(context, RecordingCaptureService::class.java)
++                .putExtra(EXTRA_RESULT_CODE, resultCode)
++                .putExtra(EXTRA_DATA, data)
++    }
++}
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingConfig.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingConfig.kt
+new file mode 100644
+index 0000000..a9b2afe
+--- /dev/null
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingConfig.kt
+@@ -0,0 +1,30 @@
++package com.ashmeet.hyperlauncher.recorder
++
++enum class RecordingQuality(
++    val key: String,
++    val label: String,
++    val bitsPerPixel: Float,
++    val maxShortSide: Int
++) {
++    PERFORMANCE("performance", "Performance (less lag, up to 720p)", 0.06f, 720),
++    BALANCED("balanced", "Balanced (up to 1080p)", 0.08f, 1080),
++    HIGH("high", "High quality", 0.11f, Int.MAX_VALUE);
++
++    fun limitSize(width: Int, height: Int): Pair<Int, Int> {
++        val shortSide = minOf(width, height)
++        val scale = if (shortSide > maxShortSide) maxShortSide.toFloat() / shortSide else 1f
++        // H.264 needs even dimensions
++        return Pair((width * scale).toInt() / 2 * 2, (height * scale).toInt() / 2 * 2)
++    }
++
++    fun bitRate(width: Int, height: Int, fps: Int): Int =
++        (width.toLong() * height * fps * bitsPerPixel).toLong()
++            .coerceIn(2_000_000L, 40_000_000L)
++            .toInt()
++
++    companion object {
++        val FPS_OPTIONS = listOf(30, 60, 90, 120)
++
++        fun fromKey(key: String?): RecordingQuality = entries.firstOrNull { it.key == key } ?: BALANCED
++    }
++}
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingManager.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingManager.kt
+index 972fb74..20e0069 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingManager.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingManager.kt
+@@ -3,6 +3,11 @@ package com.ashmeet.hyperlauncher.recorder
+ 
+ import android.content.ContentValues
+ import android.content.Context
++import android.content.Intent
++import android.hardware.display.DisplayManager
++import android.hardware.display.VirtualDisplay
++import android.media.projection.MediaProjection
++import android.media.audiofx.NoiseSuppressor
+ import android.media.MediaMetadataRetriever
+ import android.media.MediaRecorder
+ import android.media.MediaScannerConnection
+@@ -77,6 +82,16 @@ object RecordingManager {
+     private var mediaRecorder: MediaRecorder? = null
+     private var currentOutputFile: File? = null
+     private var timerJob: Job? = null
++    private var noiseSuppressorJob: Job? = null
++    private var noiseSuppressor: NoiseSuppressor? = null
++    private var mediaProjection: MediaProjection? = null
++    private var virtualDisplay: VirtualDisplay? = null
++    private var gameAudioRecorder: GameAudioRecorder? = null
++    private var videoFile: File? = null
++    private var audioFile: File? = null
++
++    /** Set by the capture service so it can stop itself. */
++    var onCaptureReleased: (() -> Unit)? = null
+     private val scope = CoroutineScope(Dispatchers.Main)
+ 
+     fun getRecordingsDir(context: Context): File {
+@@ -88,7 +103,12 @@ object RecordingManager {
+     }
+ 
+     @Synchronized
+-    fun startRecording(context: Context, width: Int = 0, height: Int = 0): Boolean {
++    fun startRecording(
++        context: Context,
++        width: Int = 0,
++        height: Int = 0,
++        projection: MediaProjection? = null
++    ): Boolean {
+         if (_recordingState.value is RecordingState.Recording) {
+             Log.w(TAG, "Recording is already active")
+             return false
+@@ -109,64 +129,102 @@ object RecordingManager {
+             var recordWidth = if (width > 0) width else HyperUtils.getDisplayFriendlyRes(baseWidth, scaleFactor)
+             var recordHeight = if (height > 0) height else HyperUtils.getDisplayFriendlyRes(baseHeight, scaleFactor)
+ 
+-            recordWidth = if (recordWidth % 2 == 0) recordWidth else recordWidth - 1
+-            recordHeight = if (recordHeight % 2 == 0) recordHeight else recordHeight - 1
++            val quality = RecordingQuality.fromKey(LauncherPreferences.PREF_RECORD_QUALITY)
++            val limitedSize = quality.limitSize(recordWidth, recordHeight)
++            recordWidth = limitedSize.first
++            recordHeight = limitedSize.second
+ 
+             val recordingsDir = getRecordingsDir(context)
+             val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+             val outputFile = File(recordingsDir, "GameRecord_$timeStamp.mp4")
+             currentOutputFile = outputFile
+ 
+-            @Suppress("DEPRECATION")
+-            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+-                MediaRecorder(context)
+-            } else {
+-                MediaRecorder()
++            var useMic = false
++            if (LauncherPreferences.PREF_RECORD_MIC_SOUND) {
++                useMic = androidx.core.content.ContextCompat.checkSelfPermission(
++                    context,
++                    android.Manifest.permission.RECORD_AUDIO
++                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
++                if (!useMic) {
++                    Log.w(TAG, "RECORD_AUDIO permission not granted, recording video only")
++                }
+             }
+ 
+-            recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+-            var hasAudioSource = false
+-            if (LauncherPreferences.PREF_RECORD_MIC_SOUND) {
+-                if (androidx.core.content.ContextCompat.checkSelfPermission(
++            val wantGameAudio = projection != null &&
++                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
++                    LauncherPreferences.PREF_RECORD_GAME_AUDIO &&
++                    androidx.core.content.ContextCompat.checkSelfPermission(
+                         context,
+                         android.Manifest.permission.RECORD_AUDIO
+                     ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+-                ) {
++            // With game audio, the mic is mixed in separately and MediaRecorder writes video only
++            val recorderUsesMic = useMic && !wantGameAudio
++            val videoOutput =
++                if (wantGameAudio) File(recordingsDir, "GameRecord_$timeStamp.video.tmp") else outputFile
++            videoFile = videoOutput
++            mediaProjection = projection
++
++            // Try the chosen settings first, then fall back if this device rejects them
++            val requestedFps = LauncherPreferences.PREF_RECORD_FPS
++            val fpsAttempts = listOf(requestedFps, 60, 30).filter { it <= requestedFps }.distinct()
++            // Pairs of (use mic, noise reduction); video only is the last resort
++            val audioAttempts = buildList {
++                if (recorderUsesMic && LauncherPreferences.PREF_RECORD_NOISE_REDUCTION) add(true to true)
++                if (recorderUsesMic) add(true to false)
++                add(false to false)
++            }
++
++            var started: MediaRecorder? = null
++            var usedFps = requestedFps
++            var usedMic = false
++            var usedNoiseReduction = false
++            var lastError: Exception? = null
++
++            attempts@ for ((mic, noiseReduction) in audioAttempts) {
++                for (fps in fpsAttempts) {
+                     try {
+-                        recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+-                        hasAudioSource = true
++                        started = createStartedRecorder(
++                            context, videoOutput, recordWidth, recordHeight, fps,
++                            quality.bitRate(recordWidth, recordHeight, fps), mic, noiseReduction
++                        )
++                        usedFps = fps
++                        usedMic = mic
++                        usedNoiseReduction = noiseReduction
++                        break@attempts
+                     } catch (e: Exception) {
+-                        Log.w(TAG, "Audio source MIC unavailable, recording video only: ${e.message}")
++                        Log.w(TAG, "Recorder rejected fps=$fps mic=$mic noiseReduction=$noiseReduction: ${e.message}")
++                        lastError = e
++                        videoOutput.delete()
+                     }
+-                } else {
+-                    Log.w(TAG, "RECORD_AUDIO permission not granted, recording video only")
+                 }
+             }
+ 
+-            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+-            recorder.setOutputFile(outputFile.absolutePath)
+-            recorder.setVideoEncodingBitRate(12000000)
+-            recorder.setVideoFrameRate(60)
+-            recorder.setVideoSize(recordWidth, recordHeight)
+-            recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+-
+-            if (hasAudioSource) {
++            val recorder = started ?: throw (lastError ?: IllegalStateException("Recorder unavailable"))
++            mediaRecorder = recorder
++            if (usedNoiseReduction) attachNoiseSuppressor(recorder)
++            var gameAudioFailed = false
++            if (wantGameAudio && projection != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                val audioOutput = File(recordingsDir, "GameRecord_$timeStamp.audio.tmp")
++                audioFile = audioOutput
+                 try {
+-                    recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+-                    recorder.setAudioSamplingRate(44100)
+-                    recorder.setAudioEncodingBitRate(128000)
++                    gameAudioRecorder = GameAudioRecorder(
++                        projection, audioOutput, useMic, LauncherPreferences.PREF_RECORD_NOISE_REDUCTION
++                    ).also { it.start() }
+                 } catch (e: Exception) {
+-                    Log.w(TAG, "Audio encoder setup failed: ${e.message}")
++                    Log.e(TAG, "Game audio capture failed", e)
++                    gameAudioFailed = true
+                 }
+             }
+ 
+-            recorder.prepare()
+-
+-            val inputSurface = recorder.surface
+-            SurfaceRecorderHook.setRecorderSurface(inputSurface, recordWidth, recordHeight)
+-
+-            recorder.start()
+-            mediaRecorder = recorder
++            if (projection != null && LauncherPreferences.PREF_RECORD_LOW_LAG) {
++                // The system draws the screen straight into the encoder, with no per-frame copies
++                virtualDisplay = projection.createVirtualDisplay(
++                    "HyperRecorder", recordWidth, recordHeight, dm.densityDpi,
++                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, recorder.surface, null, null
++                )
++            } else {
++                SurfaceRecorderHook.setRecorderSurface(recorder.surface, recordWidth, recordHeight, usedFps)
++            }
+ 
+             val startTime = System.currentTimeMillis()
+             _recordingState.value = RecordingState.Recording(0L, startTime, outputFile)
+@@ -186,7 +244,13 @@ object RecordingManager {
+                 }
+             }
+ 
+-            Toast.makeText(context, "Game recording started!", Toast.LENGTH_SHORT).show()
++            val startMessage = when {
++                gameAudioFailed -> "Recording started without sound (game audio unavailable)"
++                recorderUsesMic && !usedMic -> "Recording started without microphone (mic unavailable)"
++                usedFps != requestedFps -> "Recording started at $usedFps FPS ($requestedFps FPS is not supported)"
++                else -> "Game recording started!"
++            }
++            Toast.makeText(context, startMessage, Toast.LENGTH_SHORT).show()
+             Log.i(TAG, "Recording started -> ${outputFile.absolutePath}")
+             return true
+         } catch (e: Exception) {
+@@ -197,6 +261,71 @@ object RecordingManager {
+         }
+     }
+ 
++    private fun createStartedRecorder(
++        context: Context,
++        outputFile: File,
++        width: Int,
++        height: Int,
++        fps: Int,
++        bitRate: Int,
++        useMic: Boolean,
++        noiseReduction: Boolean
++    ): MediaRecorder {
++        @Suppress("DEPRECATION")
++        val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++            MediaRecorder(context)
++        } else {
++            MediaRecorder()
++        }
++
++        try {
++            recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
++            if (useMic) {
++                // VOICE_COMMUNICATION enables the device's built-in voice processing
++                recorder.setAudioSource(
++                    if (noiseReduction) MediaRecorder.AudioSource.VOICE_COMMUNICATION
++                    else MediaRecorder.AudioSource.MIC
++                )
++            }
++
++            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
++            recorder.setOutputFile(outputFile.absolutePath)
++            recorder.setVideoEncodingBitRate(bitRate)
++            recorder.setVideoFrameRate(fps)
++            recorder.setVideoSize(width, height)
++            recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
++
++            if (useMic) {
++                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
++                recorder.setAudioSamplingRate(44100)
++                recorder.setAudioEncodingBitRate(128000)
++            }
++
++            recorder.prepare()
++            recorder.start()
++            return recorder
++        } catch (e: Exception) {
++            recorder.release()
++            throw e
++        }
++    }
++
++    private fun attachNoiseSuppressor(recorder: MediaRecorder) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !NoiseSuppressor.isAvailable()) return
++        noiseSuppressorJob = scope.launch {
++            // The audio session is only known once capture is actually running
++            delay(300.milliseconds)
++            if (mediaRecorder !== recorder) return@launch
++            try {
++                val sessionId = recorder.activeRecordingConfiguration?.clientAudioSessionId
++                    ?: return@launch
++                noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
++            } catch (e: Exception) {
++                Log.w(TAG, "NoiseSuppressor unavailable: ${e.message}")
++            }
++        }
++    }
++
+     @Synchronized
+     fun stopRecording(context: Context): File? {
+         val currentState = _recordingState.value
+@@ -208,6 +337,11 @@ object RecordingManager {
+         timerJob = null
+ 
+         val savedFile = currentState.outputFile
++        val videoOutput = videoFile ?: savedFile
++        val audioOutput = audioFile
++        val audioRecorder = gameAudioRecorder
++        gameAudioRecorder = null
++        audioRecorder?.requestStop()
+         try {
+             mediaRecorder?.stop()
+         } catch (e: Exception) {
+@@ -218,6 +352,47 @@ object RecordingManager {
+ 
+         _recordingState.value = RecordingState.Idle
+ 
++        val appContext = context.applicationContext
++        if (videoOutput == savedFile) {
++            return finishRecording(appContext, savedFile, currentState.durationSeconds)
++        }
++
++        // Game audio was recorded separately: join it with the video off the main thread
++        scope.launch {
++            withContext(Dispatchers.IO) {
++                combineOutputs(videoOutput, audioOutput, audioRecorder, savedFile)
++            }
++            finishRecording(appContext, savedFile, currentState.durationSeconds)
++        }
++        return savedFile
++    }
++
++    private fun combineOutputs(
++        video: File,
++        audio: File?,
++        audioRecorder: GameAudioRecorder?,
++        output: File
++    ) {
++        var merged = false
++        if (audio != null && audioRecorder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++            if (audioRecorder.awaitStop() && video.length() > 0) {
++                try {
++                    Mp4Merger.merge(video, audio, output)
++                    merged = true
++                } catch (e: Exception) {
++                    Log.e(TAG, "Could not merge game audio", e)
++                    output.delete()
++                }
++            }
++        }
++        // Keep the video even if the audio could not be added
++        if (merged) video.delete()
++        else if (video.length() > 0) video.renameTo(output)
++        else video.delete()
++        audio?.delete()
++    }
++
++    private fun finishRecording(context: Context, savedFile: File, durationSeconds: Long): File? {
+         if (savedFile.exists() && savedFile.length() > 0) {
+             MediaScannerConnection.scanFile(
+                 context,
+@@ -228,7 +403,7 @@ object RecordingManager {
+             if (LauncherPreferences.PREF_AUTO_SAVE_TO_GALLERY) {
+                 saveFileToGallery(context, savedFile)
+             }
+-            val durationText = formatDuration(currentState.durationSeconds)
++            val durationText = formatDuration(durationSeconds)
+             Toast.makeText(
+                 context,
+                 context.getString(R.string.recording_saved, durationText, savedFile.name),
+@@ -243,16 +418,41 @@ object RecordingManager {
+         }
+     }
+ 
++    fun onProjectionStopped(context: Context, projection: MediaProjection) {
++        if (mediaProjection === projection) stopRecording(context)
++    }
++
+     fun toggleRecording(context: Context, width: Int = 0, height: Int = 0) {
+         if (_recordingState.value is RecordingState.Recording) {
+             stopRecording(context)
++        } else if (needsCapturePermission()) {
++            val intent = Intent(context, CaptureConsentActivity::class.java)
++            if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++            context.startActivity(intent)
+         } else {
+             startRecording(context, width, height)
+         }
+     }
+ 
++    private fun needsCapturePermission(): Boolean =
++        LauncherPreferences.PREF_RECORD_LOW_LAG ||
++                (LauncherPreferences.PREF_RECORD_GAME_AUDIO && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
++
+     private fun cleanupRecorder() {
+         SurfaceRecorderHook.setRecorderSurface(null, 0, 0)
++        noiseSuppressorJob?.cancel()
++        noiseSuppressorJob = null
++        noiseSuppressor?.release()
++        noiseSuppressor = null
++        // Still set only when starting failed part way: discard its temporary files
++        gameAudioRecorder?.let {
++            it.requestStop()
++            videoFile?.delete()
++            audioFile?.delete()
++        }
++        gameAudioRecorder = null
++        virtualDisplay?.release()
++        virtualDisplay = null
+         try {
+             mediaRecorder?.reset()
+             mediaRecorder?.release()
+@@ -261,6 +461,13 @@ object RecordingManager {
+         }
+         mediaRecorder = null
+         currentOutputFile = null
++        videoFile = null
++        audioFile = null
++        mediaProjection?.let {
++            mediaProjection = null
++            it.stop()
++            onCaptureReleased?.invoke()
++        }
+     }
+ 
+     suspend fun getRecordings(context: Context): List<RecordingItem> = withContext(Dispatchers.IO) {
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/SurfaceRecorderHook.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/SurfaceRecorderHook.kt
+index 63a9c24..880ab79 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/SurfaceRecorderHook.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/SurfaceRecorderHook.kt
+@@ -18,6 +18,11 @@ object SurfaceRecorderHook {
+     private var surfaceWidth: Int = 0
+     private var surfaceHeight: Int = 0
+ 
++    @Volatile
++    @JvmStatic
++    var frameRate: Int = 60
++        private set
++
+     @Volatile
+     private var listener: RecorderSurfaceListener? = null
+ 
+@@ -30,8 +35,9 @@ object SurfaceRecorderHook {
+     }
+ 
+     @JvmStatic
+-    fun setRecorderSurface(surface: Surface?, width: Int, height: Int) {
++    fun setRecorderSurface(surface: Surface?, width: Int, height: Int, fps: Int = 60) {
+         synchronized(this) {
++            frameRate = fps
+             activeRecorderSurface = surface
+             surfaceWidth = width
+             surfaceHeight = height
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/RecorderSettingsScreen.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/RecorderSettingsScreen.kt
+index 334da9b..507f7f9 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/RecorderSettingsScreen.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/RecorderSettingsScreen.kt
+@@ -1,12 +1,18 @@
+ package com.ashmeet.hyperlauncher.screens.settings
+ 
+ import android.annotation.SuppressLint
++import android.os.Build
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.filled.Download
++import androidx.compose.material.icons.filled.GraphicEq
++import androidx.compose.material.icons.filled.HighQuality
+ import androidx.compose.material.icons.filled.Mic
+ import androidx.compose.material.icons.filled.Monitor
++import androidx.compose.material.icons.filled.Speed
++import androidx.compose.material.icons.filled.Bolt
++import androidx.compose.material.icons.filled.Headphones
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableIntStateOf
+@@ -16,12 +22,14 @@ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.unit.dp
+ import androidx.core.content.edit
++import com.ashmeet.hyperlauncher.recorder.RecordingQuality
+ import com.ashmeet.hyperlauncher.screens.settings.layouts.CardPosition
+ import com.ashmeet.hyperlauncher.screens.settings.layouts.SettingsCard
+ import com.ashmeet.hyperlauncher.screens.settings.layouts.SettingsScreenWrapper
+ import com.ashmeet.hyperlauncher.screens.settings.preferences.LauncherPreferences
+ import com.ashmeet.hyperlauncher.screens.settings.preferences.ResolutionSelectionDialog
+ import com.ashmeet.hyperlauncher.screens.settings.preferences.SettingsActionItem
++import com.ashmeet.hyperlauncher.screens.settings.preferences.SingleChoiceDialog
+ import com.ashmeet.hyperlauncher.screens.settings.preferences.SettingsSwitchItem
+ import com.ashmeet.hyperlauncher.utils.HyperUtils
+ import com.ashmeet.hyperlauncher.utils.translation.translatedText
+@@ -36,6 +44,13 @@ fun RecorderSettingsScreen(
+     var autoSaveGallery by remember { mutableStateOf(LauncherPreferences.PREF_AUTO_SAVE_TO_GALLERY) }
+     var recordResolutionRatio by remember { mutableIntStateOf(LauncherPreferences.PREF_RECORD_RESOLUTION_RATIO) }
+     var showResolutionDialog by remember { mutableStateOf(false) }
++    var recordFps by remember { mutableIntStateOf(LauncherPreferences.PREF_RECORD_FPS) }
++    var recordQuality by remember { mutableStateOf(LauncherPreferences.PREF_RECORD_QUALITY) }
++    var noiseReduction by remember { mutableStateOf(LauncherPreferences.PREF_RECORD_NOISE_REDUCTION) }
++    var recordGameAudio by remember { mutableStateOf(LauncherPreferences.PREF_RECORD_GAME_AUDIO) }
++    var lowLagCapture by remember { mutableStateOf(LauncherPreferences.PREF_RECORD_LOW_LAG) }
++    var showFpsDialog by remember { mutableStateOf(false) }
++    var showQualityDialog by remember { mutableStateOf(false) }
+ 
+     val metrics = context.resources.displayMetrics
+     val maxSide = maxOf(metrics.widthPixels, metrics.heightPixels)
+@@ -58,10 +73,57 @@ fun RecorderSettingsScreen(
+                 )
+             }
+ 
++            SettingsCard(position = CardPosition.MIDDLE, useSurface = true) {
++                SettingsActionItem(
++                    title = translatedText("Recording Quality"),
++                    summary = translatedText(RecordingQuality.fromKey(recordQuality).label),
++                    icon = Icons.Default.HighQuality,
++                    onClick = { showQualityDialog = true }
++                )
++            }
++
++            SettingsCard(position = CardPosition.MIDDLE, useSurface = true) {
++                SettingsActionItem(
++                    title = translatedText("Recording Frame Rate"),
++                    summary = "$recordFps FPS",
++                    icon = Icons.Default.Speed,
++                    onClick = { showFpsDialog = true }
++                )
++            }
++
++            SettingsCard(position = CardPosition.MIDDLE, useSurface = true) {
++                SettingsSwitchItem(
++                    title = translatedText("Low-Lag Capture"),
++                    summary = translatedText("Record the whole screen, including buttons and notifications"),
++                    icon = Icons.Default.Bolt,
++                    checked = lowLagCapture,
++                    onCheckedChange = { checked ->
++                        lowLagCapture = checked
++                        LauncherPreferences.PREF_RECORD_LOW_LAG = checked
++                        LauncherPreferences.prefs.edit { putBoolean("record_low_lag", checked) }
++                    }
++                )
++            }
++
++            SettingsCard(position = CardPosition.MIDDLE, useSurface = true) {
++                SettingsSwitchItem(
++                    title = translatedText("Record Game Audio"),
++                    summary = translatedText("Capture game sound directly, works with headphones (Android 10+)"),
++                    icon = Icons.Default.Headphones,
++                    enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
++                    checked = recordGameAudio,
++                    onCheckedChange = { checked ->
++                        recordGameAudio = checked
++                        LauncherPreferences.PREF_RECORD_GAME_AUDIO = checked
++                        LauncherPreferences.prefs.edit { putBoolean("record_game_audio", checked) }
++                    }
++                )
++            }
++
+             SettingsCard(position = CardPosition.MIDDLE, useSurface = true) {
+                 SettingsSwitchItem(
+                     title = translatedText("Record Microphone Sound"),
+-                    summary = translatedText("Record mic audio along with game video"),
++                    summary = translatedText("Record your voice along with the game video"),
+                     icon = Icons.Default.Mic,
+                     checked = recordMicSound,
+                     onCheckedChange = { checked ->
+@@ -72,6 +134,21 @@ fun RecorderSettingsScreen(
+                 )
+             }
+ 
++            SettingsCard(position = CardPosition.MIDDLE, useSurface = true) {
++                SettingsSwitchItem(
++                    title = translatedText("Microphone Noise Reduction"),
++                    summary = translatedText("Reduce background noise (results depend on your device)"),
++                    icon = Icons.Default.GraphicEq,
++                    enabled = recordMicSound,
++                    checked = noiseReduction,
++                    onCheckedChange = { checked ->
++                        noiseReduction = checked
++                        LauncherPreferences.PREF_RECORD_NOISE_REDUCTION = checked
++                        LauncherPreferences.prefs.edit { putBoolean("record_noise_reduction", checked) }
++                    }
++                )
++            }
++
+             SettingsCard(position = CardPosition.BOTTOM, useSurface = true) {
+                 SettingsSwitchItem(
+                     title = translatedText("Always Save to Gallery"),
+@@ -88,6 +165,37 @@ fun RecorderSettingsScreen(
+         }
+     }
+ 
++    if (showQualityDialog) {
++        SingleChoiceDialog(
++            title = "Recording Quality",
++            options = RecordingQuality.entries.map { translatedText(it.label) },
++            optionValues = RecordingQuality.entries.map { it.key },
++            selectedValue = recordQuality,
++            onValueChange = { value ->
++                recordQuality = value
++                LauncherPreferences.PREF_RECORD_QUALITY = value
++                LauncherPreferences.prefs.edit { putString("record_quality", value) }
++            },
++            onDismiss = { showQualityDialog = false }
++        )
++    }
++
++    if (showFpsDialog) {
++        SingleChoiceDialog(
++            title = "Recording Frame Rate",
++            options = RecordingQuality.FPS_OPTIONS.map { "$it FPS" },
++            optionValues = RecordingQuality.FPS_OPTIONS.map { it.toString() },
++            selectedValue = recordFps.toString(),
++            onValueChange = { value ->
++                val fps = value.toInt()
++                recordFps = fps
++                LauncherPreferences.PREF_RECORD_FPS = fps
++                LauncherPreferences.prefs.edit { putInt("record_fps", fps) }
++            },
++            onDismiss = { showFpsDialog = false }
++        )
++    }
++
+     if (showResolutionDialog) {
+         ResolutionSelectionDialog(
+             title = translatedText("Recording Resolution"),
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/LauncherPreferences.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/LauncherPreferences.kt
+index ed84827..bd9a2f0 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/LauncherPreferences.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/LauncherPreferences.kt
+@@ -171,6 +171,21 @@ object LauncherPreferences {
+     @JvmField
+     var PREF_RECORD_RESOLUTION_RATIO = 100
+ 
++    @JvmField
++    var PREF_RECORD_FPS = 60
++
++    @JvmField
++    var PREF_RECORD_QUALITY = "balanced"
++
++    @JvmField
++    var PREF_RECORD_NOISE_REDUCTION = false
++
++    @JvmField
++    var PREF_RECORD_GAME_AUDIO = false
++
++    @JvmField
++    var PREF_RECORD_LOW_LAG = false
++
+     @JvmField
+     var PREF_VSYNC_IN_ZINK = true
+ 
+@@ -426,6 +441,11 @@ object LauncherPreferences {
+         PREF_RECORD_MIC_SOUND = pref.getBoolean("record_mic_sound", false)
+         PREF_AUTO_SAVE_TO_GALLERY = pref.getBoolean("auto_save_to_gallery", false)
+         PREF_RECORD_RESOLUTION_RATIO = pref.getInt("record_resolution_ratio", 100)
++        PREF_RECORD_FPS = pref.getInt("record_fps", 60)
++        PREF_RECORD_QUALITY = pref.getString("record_quality", "balanced") ?: "balanced"
++        PREF_RECORD_NOISE_REDUCTION = pref.getBoolean("record_noise_reduction", false)
++        PREF_RECORD_GAME_AUDIO = pref.getBoolean("record_game_audio", false)
++        PREF_RECORD_LOW_LAG = pref.getBoolean("record_low_lag", false)
+         PREF_VSYNC_IN_ZINK = pref.getBoolean("vsync_in_zink", true)
+         PREF_FULLSCREEN_LAUNCHER = pref.getBoolean("fullscreen_launcher", true)
+         PREF_PORTRAIT_MODE = pref.getBoolean("portrait_mode", false)
