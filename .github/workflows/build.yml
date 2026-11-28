@@ -1,0 +1,40 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Apply recorder patch
+        run: git apply --whitespace=nowarn hyper-recorder.patch
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Accept Android licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Build
+        run: bash gradlew :Hyper_Launcher_v3:assembleFullDebug --stacktrace
+
+      - name: Upload arm64 APK
+        uses: actions/upload-artifact@v5
+        with:
+          name: apk-arm64
+          path: Hyper_Launcher_v3/build/outputs/apk/full/debug/*arm64-v8a.apk
+          if-no-files-found: error
+
+      - name: Upload all APKs
+        uses: actions/upload-artifact@v5
+        with:
+          name: apk-all
+          path: Hyper_Launcher_v3/build/outputs/apk/full/debug/*.apk
