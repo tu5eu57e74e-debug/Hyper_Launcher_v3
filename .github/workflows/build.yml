@@ -24,17 +24,17 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       - name: Build
-        run: bash gradlew :Hyper_Launcher_v3:assembleFullDebug --stacktrace
+        run: bash gradlew :Hyper_Launcher_v3:assembleFullProguardNoDebug --stacktrace
 
       - name: Upload arm64 APK
         uses: actions/upload-artifact@v5
         with:
           name: apk-arm64
-          path: Hyper_Launcher_v3/build/outputs/apk/full/debug/*arm64-v8a.apk
+          path: Hyper_Launcher_v3/build/outputs/apk/full/proguardNoDebug/*arm64-v8a.apk
           if-no-files-found: error
 
       - name: Upload all APKs
         uses: actions/upload-artifact@v5
         with:
           name: apk-all
-          path: Hyper_Launcher_v3/build/outputs/apk/full/debug/*.apk
+          path: Hyper_Launcher_v3/build/outputs/apk/full/proguardNoDebug/*.apk
