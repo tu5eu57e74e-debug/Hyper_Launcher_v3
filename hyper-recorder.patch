@@ -32,7 +32,7 @@ index 09c8c76..9038411 100644
              android:name="com.ashmeet.hyperlauncher.scoped.FolderProvider"
              android:authorities="@string/storageProviderAuthorities"
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/game/GameView.java b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/game/GameView.java
-index 4370c49..900b1d7 100644
+index 4370c49..df7e570 100644
 --- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/game/GameView.java
 +++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/game/GameView.java
 @@ -34,6 +34,7 @@ import android.graphics.Paint;
@@ -43,7 +43,25 @@ index 4370c49..900b1d7 100644
  import android.view.PixelCopy;
  import android.view.SurfaceView;
  import android.view.TextureView;
-@@ -470,7 +471,12 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+@@ -225,6 +226,17 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+ 
+     @SuppressLint("NewApi")
+     public boolean dispatchCapturedPointerEvent(MotionEvent event) {
++        switch (event.getActionMasked()) {
++            case MotionEvent.ACTION_BUTTON_PRESS:
++                sendMouseButton(event.getActionButton(), true);
++                return true;
++            case MotionEvent.ACTION_BUTTON_RELEASE:
++                sendMouseButton(event.getActionButton(), false);
++                return true;
++            case MotionEvent.ACTION_SCROLL:
++                CallbackBridge.sendScroll(event.getAxisValue(MotionEvent.AXIS_HSCROLL), event.getAxisValue(MotionEvent.AXIS_VSCROLL));
++                return true;
++        }
+         float relX = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X);
+         float relY = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y);
+         if (relX == 0f && relY == 0f) {
+@@ -470,7 +482,12 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
              mRecorderHandler = new Handler(mRecorderThread.getLooper());
          }
  
@@ -56,7 +74,7 @@ index 4370c49..900b1d7 100644
              @SuppressLint("ObsoleteSdkInt")
              @Override
              public void run() {
-@@ -483,24 +489,18 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+@@ -483,24 +500,18 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
                          SurfaceView sv = (SurfaceView) mSurface;
                          if (sv.getHolder() != null && sv.getHolder().getSurface() != null && sv.getHolder().getSurface().isValid()) {
                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -87,7 +105,7 @@ index 4370c49..900b1d7 100644
                                                  if (mCursorView != null && mCursorView.getVisibility() == View.VISIBLE) {
                                                      float scaleX = (float) canvas.getWidth() / (float) getWindowWidth();
                                                      float scaleY = (float) canvas.getHeight() / (float) getWindowHeight();
-@@ -513,14 +513,15 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+@@ -513,14 +524,15 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
                                          }
                                      }
                                      scheduleNextFrame();
@@ -105,7 +123,7 @@ index 4370c49..900b1d7 100644
                              if (bitmap != null) {
                                  try {
                                      bitmap.setHasAlpha(false);
-@@ -543,7 +544,6 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+@@ -543,7 +555,6 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
                                  } catch (Exception e) {
                                      Log.e("GameViewRecorder", "Error rendering TextureView frame", e);
                                  }
@@ -113,7 +131,7 @@ index 4370c49..900b1d7 100644
                              }
                          }
                      }
-@@ -555,8 +555,11 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+@@ -555,8 +566,11 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
              }
  
              private void scheduleNextFrame() {
@@ -127,7 +145,7 @@ index 4370c49..900b1d7 100644
                  }
              }
          };
-@@ -564,6 +567,15 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+@@ -564,6 +578,15 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
          mRecorderHandler.post(captureRunnable);
      }
  
@@ -143,7 +161,7 @@ index 4370c49..900b1d7 100644
      private void stopRecorderCaptureLoop() {
          mIsRecordingCaptureActive = false;
          if (mRecorderHandler != null) {
-@@ -574,9 +586,7 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
+@@ -574,9 +597,7 @@ public class GameView extends FrameLayout implements PlatformGrabListener, Surfa
              mRecorderThread.quitSafely();
              mRecorderThread = null;
          }
@@ -156,6 +174,18 @@ index 4370c49..900b1d7 100644
      }
  }
 \ No newline at end of file
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/activity/ExitActivity.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/activity/ExitActivity.kt
+index 04b264f..fca966a 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/activity/ExitActivity.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/activity/ExitActivity.kt
+@@ -66,6 +66,7 @@ class ExitActivity : AppCompatActivity() {
+         @Suppress("unused")
+         fun showExitMessage(ctx: Context?, code: Int, isSignal: Boolean) {
+             isExiting = true
++            com.ashmeet.hyperlauncher.recorder.RecordingManager.saveBeforeExit()
+             if (!isSignal && code == 0) {
+                 ctx?.let { HyperUtils.restartLauncherActivity(it) }
+                 exitProcess(0)
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/CaptureConsentActivity.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/CaptureConsentActivity.kt
 new file mode 100644
 index 0000000..76e2464
@@ -660,7 +690,7 @@ index 0000000..a9b2afe
 +    }
 +}
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingManager.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingManager.kt
-index 972fb74..20e0069 100644
+index 972fb74..c4f3c5c 100644
 --- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingManager.kt
 +++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingManager.kt
 @@ -3,6 +3,11 @@ package com.ashmeet.hyperlauncher.recorder
@@ -675,7 +705,15 @@ index 972fb74..20e0069 100644
  import android.media.MediaMetadataRetriever
  import android.media.MediaRecorder
  import android.media.MediaScannerConnection
-@@ -77,6 +82,16 @@ object RecordingManager {
+@@ -27,6 +32,7 @@ import java.io.File
+ import java.text.SimpleDateFormat
+ import java.util.Date
+ import java.util.Locale
++import kotlin.concurrent.thread
+ import kotlin.time.Duration.Companion.milliseconds
+ 
+ sealed class RecordingState {
+@@ -77,6 +83,18 @@ object RecordingManager {
      private var mediaRecorder: MediaRecorder? = null
      private var currentOutputFile: File? = null
      private var timerJob: Job? = null
@@ -686,13 +724,15 @@ index 972fb74..20e0069 100644
 +    private var gameAudioRecorder: GameAudioRecorder? = null
 +    private var videoFile: File? = null
 +    private var audioFile: File? = null
++    private var recordingContext: Context? = null
++    private var pendingMerge: Thread? = null
 +
 +    /** Set by the capture service so it can stop itself. */
 +    var onCaptureReleased: (() -> Unit)? = null
      private val scope = CoroutineScope(Dispatchers.Main)
  
      fun getRecordingsDir(context: Context): File {
-@@ -88,7 +103,12 @@ object RecordingManager {
+@@ -88,7 +106,12 @@ object RecordingManager {
      }
  
      @Synchronized
@@ -706,7 +746,7 @@ index 972fb74..20e0069 100644
          if (_recordingState.value is RecordingState.Recording) {
              Log.w(TAG, "Recording is already active")
              return false
-@@ -109,64 +129,102 @@ object RecordingManager {
+@@ -109,65 +132,104 @@ object RecordingManager {
              var recordWidth = if (width > 0) width else HyperUtils.getDisplayFriendlyRes(baseWidth, scaleFactor)
              var recordHeight = if (height > 0) height else HyperUtils.getDisplayFriendlyRes(baseHeight, scaleFactor)
  
@@ -843,9 +883,11 @@ index 972fb74..20e0069 100644
 +                SurfaceRecorderHook.setRecorderSurface(recorder.surface, recordWidth, recordHeight, usedFps)
 +            }
  
++            recordingContext = context.applicationContext
              val startTime = System.currentTimeMillis()
              _recordingState.value = RecordingState.Recording(0L, startTime, outputFile)
-@@ -186,7 +244,13 @@ object RecordingManager {
+ 
+@@ -186,7 +248,13 @@ object RecordingManager {
                  }
              }
  
@@ -860,7 +902,7 @@ index 972fb74..20e0069 100644
              Log.i(TAG, "Recording started -> ${outputFile.absolutePath}")
              return true
          } catch (e: Exception) {
-@@ -197,6 +261,71 @@ object RecordingManager {
+@@ -197,6 +265,71 @@ object RecordingManager {
          }
      }
  
@@ -932,7 +974,7 @@ index 972fb74..20e0069 100644
      @Synchronized
      fun stopRecording(context: Context): File? {
          val currentState = _recordingState.value
-@@ -208,6 +337,11 @@ object RecordingManager {
+@@ -208,16 +341,105 @@ object RecordingManager {
          timerJob = null
  
          val savedFile = currentState.outputFile
@@ -944,7 +986,12 @@ index 972fb74..20e0069 100644
          try {
              mediaRecorder?.stop()
          } catch (e: Exception) {
-@@ -218,6 +352,47 @@ object RecordingManager {
+             Log.e(TAG, "Error stopping MediaRecorder", e)
++            // A file that was not finished cannot be played (shows as 00:00)
++            videoOutput.delete()
+         } finally {
+             cleanupRecorder()
+         }
  
          _recordingState.value = RecordingState.Idle
  
@@ -954,13 +1001,54 @@ index 972fb74..20e0069 100644
 +        }
 +
 +        // Game audio was recorded separately: join it with the video off the main thread
-+        scope.launch {
-+            withContext(Dispatchers.IO) {
-+                combineOutputs(videoOutput, audioOutput, audioRecorder, savedFile)
-+            }
-+            finishRecording(appContext, savedFile, currentState.durationSeconds)
++        pendingMerge = thread(name = "RecordingMerge") {
++            combineOutputs(videoOutput, audioOutput, audioRecorder, savedFile)
++            scope.launch { finishRecording(appContext, savedFile, currentState.durationSeconds) }
 +        }
 +        return savedFile
++    }
++
++    /**
++     * Called right before the game process ends. Finishes the recording on the calling
++     * thread, because nothing asynchronous survives the process being killed.
++     */
++    @JvmStatic
++    @Synchronized
++    fun saveBeforeExit() {
++        try {
++            pendingMerge?.join(10_000)
++            val state = _recordingState.value as? RecordingState.Recording ?: return
++            val context = recordingContext ?: return
++
++            timerJob?.cancel()
++            timerJob = null
++
++            val savedFile = state.outputFile
++            val videoOutput = videoFile ?: savedFile
++            val audioOutput = audioFile
++            val audioRecorder = gameAudioRecorder
++            gameAudioRecorder = null
++            audioRecorder?.requestStop()
++            try {
++                mediaRecorder?.stop()
++            } catch (e: Exception) {
++                Log.e(TAG, "Error stopping MediaRecorder", e)
++                videoOutput.delete()
++            } finally {
++                cleanupRecorder()
++            }
++            _recordingState.value = RecordingState.Idle
++
++            if (videoOutput != savedFile) {
++                combineOutputs(videoOutput, audioOutput, audioRecorder, savedFile)
++            }
++            if (savedFile.length() > 0 && LauncherPreferences.PREF_AUTO_SAVE_TO_GALLERY) {
++                copyToGallery(context, savedFile)
++            }
++        } catch (e: Throwable) {
++            // Exiting must never be blocked by the recorder
++            Log.e(TAG, "Could not save the recording before exit", e)
++        }
 +    }
 +
 +    private fun combineOutputs(
@@ -992,7 +1080,7 @@ index 972fb74..20e0069 100644
          if (savedFile.exists() && savedFile.length() > 0) {
              MediaScannerConnection.scanFile(
                  context,
-@@ -228,7 +403,7 @@ object RecordingManager {
+@@ -228,7 +450,7 @@ object RecordingManager {
              if (LauncherPreferences.PREF_AUTO_SAVE_TO_GALLERY) {
                  saveFileToGallery(context, savedFile)
              }
@@ -1001,7 +1089,7 @@ index 972fb74..20e0069 100644
              Toast.makeText(
                  context,
                  context.getString(R.string.recording_saved, durationText, savedFile.name),
-@@ -243,16 +418,41 @@ object RecordingManager {
+@@ -243,16 +465,41 @@ object RecordingManager {
          }
      }
  
@@ -1043,7 +1131,7 @@ index 972fb74..20e0069 100644
          try {
              mediaRecorder?.reset()
              mediaRecorder?.release()
-@@ -261,6 +461,13 @@ object RecordingManager {
+@@ -261,6 +508,13 @@ object RecordingManager {
          }
          mediaRecorder = null
          currentOutputFile = null
@@ -1057,6 +1145,77 @@ index 972fb74..20e0069 100644
      }
  
      suspend fun getRecordings(context: Context): List<RecordingItem> = withContext(Dispatchers.IO) {
+@@ -294,39 +548,41 @@ object RecordingManager {
+     }
+ 
+     fun saveFileToGallery(context: Context, file: File) {
+-        CoroutineScope(Dispatchers.IO).launch {
+-            try {
+-                val resolver = context.contentResolver
+-                val contentValues = ContentValues().apply {
+-                    put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
+-                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+-                        put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/HyperLauncher")
+-                        put(MediaStore.Video.Media.IS_PENDING, 1)
+-                    }
+-                }
+-                val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+-                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+-                } else {
+-                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
++        CoroutineScope(Dispatchers.IO).launch { copyToGallery(context, file) }
++    }
++
++    private fun copyToGallery(context: Context, file: File) {
++        try {
++            val resolver = context.contentResolver
++            val contentValues = ContentValues().apply {
++                put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
++                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                    put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/HyperLauncher")
++                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                 }
+-                val uri = resolver.insert(collection, contentValues)
+-                if (uri != null) {
+-                    resolver.openOutputStream(uri)?.use { output ->
+-                        file.inputStream().use { input ->
+-                            input.copyTo(output)
+-                        }
+-                    }
+-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+-                        contentValues.clear()
+-                        contentValues.put(MediaStore.Video.Media.IS_PENDING, 0)
+-                        resolver.update(uri, contentValues, null, null)
++            }
++            val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
++            } else {
++                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
++            }
++            val uri = resolver.insert(collection, contentValues)
++            if (uri != null) {
++                resolver.openOutputStream(uri)?.use { output ->
++                    file.inputStream().use { input ->
++                        input.copyTo(output)
+                     }
+-                    MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("video/mp4"), null)
+                 }
+-            } catch (e: Exception) {
+-                Log.e(TAG, "Failed to save file to gallery", e)
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                    contentValues.clear()
++                    contentValues.put(MediaStore.Video.Media.IS_PENDING, 0)
++                    resolver.update(uri, contentValues, null, null)
++                }
++                MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("video/mp4"), null)
+             }
++        } catch (e: Exception) {
++            Log.e(TAG, "Failed to save file to gallery", e)
+         }
+     }
+ 
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/SurfaceRecorderHook.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/SurfaceRecorderHook.kt
 index 63a9c24..880ab79 100644
 --- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/SurfaceRecorderHook.kt
@@ -1293,3 +1452,43 @@ index ed84827..bd9a2f0 100644
          PREF_VSYNC_IN_ZINK = pref.getBoolean("vsync_in_zink", true)
          PREF_FULLSCREEN_LAUNCHER = pref.getBoolean("fullscreen_launcher", true)
          PREF_PORTRAIT_MODE = pref.getBoolean("portrait_mode", false)
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/tracker/services/GameService.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/tracker/services/GameService.kt
+index a1e9c2a..0518598 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/tracker/services/GameService.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/tracker/services/GameService.kt
+@@ -10,6 +10,7 @@ import android.os.IBinder
+ import android.os.Process
+ import androidx.core.app.NotificationCompat
+ import com.ashmeet.hyperbackend.game.GameActivity
++import com.ashmeet.hyperlauncher.recorder.RecordingManager
+ import com.ashmeet.hyperlauncher.utils.NotificationUtils
+ import net.ashmeet.hyperlauncher.R
+ import com.ashmeet.hyperlauncher.utils.HyperUtils
+@@ -24,6 +25,7 @@ class GameService : Service() {
+ 
+     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+         if (intent?.getBooleanExtra("kill", false) == true) {
++            RecordingManager.saveBeforeExit()
+             stopSelf()
+             Process.killProcess(Process.myPid())
+             return START_NOT_STICKY
+@@ -63,6 +65,7 @@ class GameService : Service() {
+ 
+     override fun onTaskRemoved(rootIntent: Intent?) {
+         super.onTaskRemoved(rootIntent)
++        RecordingManager.saveBeforeExit()
+         stopSelf()
+         Process.killProcess(Process.myPid())
+     }
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/utils/HyperUtils.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/utils/HyperUtils.kt
+index 298d154..af19c27 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/utils/HyperUtils.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/utils/HyperUtils.kt
+@@ -661,6 +661,7 @@ object HyperUtils {
+ 
+     @JvmStatic
+     fun fullyExit() {
++        com.ashmeet.hyperlauncher.recorder.RecordingManager.saveBeforeExit()
+         android.os.Process.killProcess(android.os.Process.myPid())
+     }
+ 
