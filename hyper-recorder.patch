@@ -2245,6 +2245,19 @@ index 4370c49..0197996 100644
      }
  }
 \ No newline at end of file
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/game/renderer/GameRenderer.java b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/game/renderer/GameRenderer.java
+index cb2dc9c..4f6a585 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/game/renderer/GameRenderer.java
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/game/renderer/GameRenderer.java
+@@ -194,7 +194,7 @@ public class GameRenderer {
+     public boolean maybeSetupRenderer() {
+         setRendererLibraryPath(HyperUtils.NATIVE_LIB_DIR, currentRenderer.librarySearchPath());
+         if (!currentRenderer.setupRenderer()) {
+-            String fallback = (currentRenderer instanceof FCLRenderSpec) ? LTW_RENDERER : FALLBACK_RENDERER;
++            String fallback = (currentRenderer instanceof FCLRenderSpec || currentRenderer instanceof GLESRenderSpec.MobileGluesRenderSpec) ? LTW_RENDERER : FALLBACK_RENDERER;
+             Log.e(TAG, "Failed to setup renderer " + currentRenderer.name() + ", falling back to " + fallback);
+             RenderSpec fallbackSpec = getKnownRenderer(fallback);
+             if (fallbackSpec != null) {
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/instances/InstanceIconProvider.java b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/instances/InstanceIconProvider.java
 index 74269a5..32fd4f3 100644
 --- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/instances/InstanceIconProvider.java
@@ -2257,6 +2270,164 @@ index 74269a5..32fd4f3 100644
          sStaticIcons.put("quilt", R.drawable.ic_quilt);
          sStaticIcons.put("forge", R.drawable.ic_forge);
          sStaticIcons.put("neoforge", R.drawable.ic_neoforge);
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/modloaders/modpacks/api/HorizonService.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/modloaders/modpacks/api/HorizonService.kt
+index b8b55b1..f0dc2a9 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/modloaders/modpacks/api/HorizonService.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperbackend/modloaders/modpacks/api/HorizonService.kt
+@@ -22,7 +22,7 @@ object HorizonService {
+         }
+         try {
+             var raw = ApiHandler.getRaw(INDEX_URL)
+-            if (raw == null) {
++            if (raw == null || !raw.trimStart().startsWith("{")) {
+                 raw = ApiHandler.getRaw(FALLBACK_INDEX_URL)
+             }
+             if (raw != null) {
+@@ -52,18 +52,22 @@ object HorizonService {
+         mcVersion: String? = null,
+         loader: String? = null
+     ): List<ModrinthProject> = withContext(Dispatchers.IO) {
+-        val index = fetchIndex() ?: return@withContext emptyList()
+-        val projectsArray = index.getAsJsonArray("projects") ?: return@withContext emptyList()
++        val index = fetchIndex()
++        val projectsArray = projectsOf(index)
++        if (projectsArray == null || projectsArray.size() == 0) {
++            return@withContext fallbackSearch(query, type, mcVersion)
++        }
+ 
+         val results = mutableListOf<ModrinthProject>()
+         for (el in projectsArray) {
++            if (!el.isJsonObject) continue
+             val p = el.asJsonObject
+-            val kind = p.get("kind")?.asString
++            val kind = str(p, "kind") ?: str(p, "type") ?: "mod"
+             if (!matchesKind(kind, type)) continue
+ 
+-            val name = p.get("name")?.asString ?: ""
+-            val summary = p.get("summary")?.asString ?: ""
+-            val id = p.get("id")?.asString ?: ""
++            val id = str(p, "id") ?: str(p, "slug") ?: continue
++            val name = str(p, "name") ?: str(p, "title") ?: id
++            val summary = str(p, "summary") ?: str(p, "description") ?: ""
+ 
+             if (query.isNotBlank()) {
+                 val q = query.lowercase()
+@@ -72,14 +76,6 @@ object HorizonService {
+                 }
+             }
+ 
+-            if (!mcVersion.isNullOrEmpty() && p.has("versions")) {
+-                val versions = p.getAsJsonArray("versions")
+-                val matchesGame = versions.any { v ->
+-                    val game = v.asJsonObject.get("game")?.asString
+-                    game == null || game == mcVersion || game.contains(mcVersion)
+-                }
+-                if (!matchesGame) continue
+-            }
+ 
+             results.add(
+                 ModrinthProject(
+@@ -91,16 +87,58 @@ object HorizonService {
+                 )
+             )
+         }
++        if (results.isEmpty() && query.isBlank()) {
++            return@withContext fallbackSearch(query, type, mcVersion)
++        }
+         results
+     }
+ 
++    private fun projectsOf(index: JsonObject?): com.google.gson.JsonArray? {
++        if (index == null) return null
++        for (key in listOf("projects", "mods", "entries", "items")) {
++            val el = index.get(key) ?: continue
++            if (el.isJsonArray) return el.asJsonArray
++            if (el.isJsonObject) {
++                val arr = com.google.gson.JsonArray()
++                for ((k, v) in el.asJsonObject.entrySet()) {
++                    if (v.isJsonObject) {
++                        val o = v.asJsonObject
++                        if (!o.has("id")) o.addProperty("id", k)
++                        arr.add(o)
++                    }
++                }
++                return arr
++            }
++        }
++        return null
++    }
++
++    private fun str(o: JsonObject, key: String): String? {
++        val el = o.get(key) ?: return null
++        return if (el.isJsonPrimitive) el.asString else null
++    }
++
++    // The registry could not be reached or was empty: browse Modrinth instead so the list is never blank.
++    private suspend fun fallbackSearch(
++        query: String,
++        type: ContentInstallerType,
++        mcVersion: String?
++    ): List<ModrinthProject> {
++        return try {
++            com.ashmeet.hyperbackend.modloaders.modpacks.api.ModrinthService.search(query, type, mcVersion, null)
++        } catch (e: Exception) {
++            emptyList()
++        }
++    }
++
+     suspend fun getProjectDetails(projectId: String): ModrinthProject? = withContext(Dispatchers.IO) {
+-        val index = fetchIndex() ?: return@withContext null
+-        val projectsArray = index.getAsJsonArray("projects") ?: return@withContext null
++        val projectsArray = projectsOf(fetchIndex())
++            ?: return@withContext ModrinthService.getProjectDetails(projectId)
+ 
+         for (el in projectsArray) {
++            if (!el.isJsonObject) continue
+             val p = el.asJsonObject
+-            if (p.get("id")?.asString == projectId) {
++            if ((str(p, "id") ?: str(p, "slug")) == projectId) {
+                 return@withContext ModrinthProject(
+                     id = projectId,
+                     title = p.get("name")?.asString ?: "",
+@@ -111,23 +149,24 @@ object HorizonService {
+                 )
+             }
+         }
+-        null
++        ModrinthService.getProjectDetails(projectId)
+     }
+ 
+     suspend fun getProjectVersions(projectId: String): List<ModrinthVersion> = withContext(Dispatchers.IO) {
+-        val index = fetchIndex() ?: return@withContext emptyList()
+-        val projectsArray = index.getAsJsonArray("projects") ?: return@withContext emptyList()
++        val projectsArray = projectsOf(fetchIndex())
++            ?: return@withContext ModrinthService.getProjectVersions(projectId)
+ 
+         for (el in projectsArray) {
++            if (!el.isJsonObject) continue
+             val p = el.asJsonObject
+-            if (p.get("id")?.asString == projectId) {
++            if ((str(p, "id") ?: str(p, "slug")) == projectId) {
+                 val versionsArr = p.getAsJsonArray("versions") ?: return@withContext emptyList()
+                 return@withContext versionsArr.map { vEl ->
+                     val vObj = vEl.asJsonObject
+                     val versionStr = vObj.get("version")?.asString ?: "1.0.0"
+                     val game = vObj.get("game")?.asString ?: "26.3"
+-                    val fileObj = vObj.getAsJsonObject("file")
+-                    val downloadUrl = fileObj?.get("url")?.asString ?: ""
++                    val fileObj = vObj.get("file")?.takeIf { it.isJsonObject }?.asJsonObject
++                    val downloadUrl = (fileObj?.let { str(it, "url") } ?: str(vObj, "url") ?: str(vObj, "download") ?: "")
+ 
+                     ModrinthVersion(
+                         id = versionStr,
+@@ -140,6 +179,6 @@ object HorizonService {
+                 }
+             }
+         }
+-        emptyList()
++        ModrinthService.getProjectVersions(projectId)
+     }
+ }
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/activity/ExitActivity.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/activity/ExitActivity.kt
 index 04b264f..fca966a 100644
 --- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/activity/ExitActivity.kt
@@ -2322,6 +2493,96 @@ index 08a56e1..c437f13 100644
              AndroidView(
                  factory = { context ->
                      val root = FrameLayout(context)
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/components/list/ListItem.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/components/list/ListItem.kt
+index ae4a54d..4f55ed7 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/components/list/ListItem.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/components/list/ListItem.kt
+@@ -184,8 +184,8 @@ fun FileListItem(
+                 indication = null,
+                 interactionSource = remember { MutableInteractionSource() }
+             ),
+-        shape = RoundedCornerShape(20.dp),
+-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
++        shape = RoundedCornerShape(22.dp),
++        color = MaterialTheme.colorScheme.surfaceContainer,
+         tonalElevation = 0.dp
+     ) {
+         Row(
+@@ -198,7 +198,7 @@ fun FileListItem(
+                 modifier = Modifier
+                     .size(48.dp)
+                     .clip(RoundedCornerShape(8.dp))
+-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
++                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                 contentAlignment = Alignment.Center
+             ) {
+                 val iconBitmap = modMeta?.icon ?: worldMeta?.icon
+@@ -571,8 +571,8 @@ fun InstanceListItem(
+                 indication = null,
+                 interactionSource = remember { MutableInteractionSource() }
+             ),
+-        shape = RoundedCornerShape(20.dp),
+-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
++        shape = RoundedCornerShape(22.dp),
++        color = MaterialTheme.colorScheme.surfaceContainer,
+         tonalElevation = 0.dp
+     ) {
+         Row(
+@@ -818,8 +818,8 @@ fun ProjectItemView(
+             .fillMaxWidth()
+             .height(88.dp)
+             .graphicsLayer { alpha = animatedAlpha.value },
+-        shape = RoundedCornerShape(20.dp),
+-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
++        shape = RoundedCornerShape(22.dp),
++        color = MaterialTheme.colorScheme.surfaceContainer
+     ) {
+         Row(
+             modifier = Modifier.padding(12.dp),
+@@ -881,8 +881,8 @@ fun ProfileTypeListItem(
+                 alpha = animatedAlpha.value
+             }
+             .clickable(onClick = onClick),
+-        shape = RoundedCornerShape(20.dp),
+-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
++        shape = RoundedCornerShape(22.dp),
++        color = MaterialTheme.colorScheme.surfaceContainer,
+         tonalElevation = 0.dp
+     ) {
+         Row(
+@@ -935,7 +935,7 @@ fun ProjectIcon(project: ModrinthProject, size: Dp = 56.dp) {
+         modifier = Modifier
+             .size(size)
+             .clip(RoundedCornerShape(12.dp))
+-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
++            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+         contentAlignment = Alignment.Center
+     ) {
+         SubcomposeAsyncImage(
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/components/list/VersionItem.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/components/list/VersionItem.kt
+index 3095fe8..4522688 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/components/list/VersionItem.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/components/list/VersionItem.kt
+@@ -62,8 +62,8 @@ fun VersionItemView(
+         modifier = Modifier
+             .fillMaxWidth()
+             .graphicsLayer { alpha = animatedAlpha.value },
+-        shape = RoundedCornerShape(20.dp),
+-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
++        shape = RoundedCornerShape(22.dp),
++        color = MaterialTheme.colorScheme.surfaceContainer
+     ) {
+         Row(
+             modifier = Modifier.padding(12.dp),
+@@ -154,7 +154,7 @@ fun SubVersionItemView(
+             .fillMaxWidth()
+             .graphicsLayer { alpha = animatedAlpha.value },
+         shape = RoundedCornerShape(12.dp),
+-        color = if (isCompatible) Color(0xFF2E7D32).copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
++        color = if (isCompatible) Color(0xFF2E7D32).copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainer
+     ) {
+         Text(
+             text = text,
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/fragments/home/MainMenuFragment.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/fragments/home/MainMenuFragment.kt
 index f26c721..0bb54a6 100644
 --- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/fragments/home/MainMenuFragment.kt
@@ -2928,7 +3189,7 @@ index 0000000..d7b47ff
 +}
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingConfig.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingConfig.kt
 new file mode 100644
-index 0000000..a9b2afe
+index 0000000..905e593
 --- /dev/null
 +++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingConfig.kt
 @@ -0,0 +1,30 @@
@@ -2940,9 +3201,9 @@ index 0000000..a9b2afe
 +    val bitsPerPixel: Float,
 +    val maxShortSide: Int
 +) {
-+    PERFORMANCE("performance", "Performance (less lag, up to 720p)", 0.06f, 720),
-+    BALANCED("balanced", "Balanced (up to 1080p)", 0.08f, 1080),
-+    HIGH("high", "High quality", 0.11f, Int.MAX_VALUE);
++    PERFORMANCE("performance", "Performance (less lag, up to 720p)", 0.045f, 720),
++    BALANCED("balanced", "Balanced (up to 1080p)", 0.06f, 1080),
++    HIGH("high", "High quality", 0.085f, Int.MAX_VALUE);
 +
 +    fun limitSize(width: Int, height: Int): Pair<Int, Int> {
 +        val shortSide = minOf(width, height)
@@ -2953,7 +3214,7 @@ index 0000000..a9b2afe
 +
 +    fun bitRate(width: Int, height: Int, fps: Int): Int =
 +        (width.toLong() * height * fps * bitsPerPixel).toLong()
-+            .coerceIn(2_000_000L, 40_000_000L)
++            .coerceIn(1_500_000L, 30_000_000L)
 +            .toInt()
 +
 +    companion object {
@@ -2963,7 +3224,7 @@ index 0000000..a9b2afe
 +    }
 +}
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingManager.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingManager.kt
-index 972fb74..b3a1dbb 100644
+index 972fb74..cdd6ab4 100644
 --- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingManager.kt
 +++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/recorder/RecordingManager.kt
 @@ -3,6 +3,11 @@ package com.ashmeet.hyperlauncher.recorder
@@ -3254,7 +3515,7 @@ index 972fb74..b3a1dbb 100644
 +            if (useMic) {
 +                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
 +                recorder.setAudioSamplingRate(44100)
-+                recorder.setAudioEncodingBitRate(128000)
++                recorder.setAudioEncodingBitRate(96000)
 +            }
 +
 +            recorder.prepare()
@@ -4871,6 +5132,31 @@ index aa8ba53..3782b94 100644
              }
          }
      }
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/modloader/ModloaderInstallScreen.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/modloader/ModloaderInstallScreen.kt
+index 132390e..e49e529 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/modloader/ModloaderInstallScreen.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/modloader/ModloaderInstallScreen.kt
+@@ -110,7 +110,7 @@ fun <T> ModloaderInstallScreen(
+                     .padding(16.dp)
+                     .align(Alignment.TopStart),
+                 shape = CircleShape,
+-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
++                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                 tonalElevation = 4.dp
+             ) {
+                 Row(
+@@ -166,9 +166,9 @@ private fun <T> ModloaderVersionGroupItem(
+ 
+     Card(
+         modifier = Modifier.fillMaxWidth(),
+-        shape = RoundedCornerShape(16.dp),
++        shape = RoundedCornerShape(22.dp),
+         colors = CardDefaults.cardColors(
+-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
++            containerColor = MaterialTheme.colorScheme.surfaceContainer
+         )
+     ) {
+         Column {
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/recorder/RecordingsGalleryScreen.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/recorder/RecordingsGalleryScreen.kt
 index 119bb69..ef2670f 100644
 --- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/recorder/RecordingsGalleryScreen.kt
@@ -5221,8 +5507,65 @@ index 056e078..0a1fc94 100644
              SettingsCard(position = CardPosition.TOP, useSurface = true) {
                  SettingsActionItem(
                      title = translatedText(stringResource(R.string.mcl_setting_category_renderer)),
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/layouts/SettingsLayouts.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/layouts/SettingsLayouts.kt
+index adc8363..92c6d53 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/layouts/SettingsLayouts.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/layouts/SettingsLayouts.kt
+@@ -29,8 +29,8 @@ enum class CardPosition {
+ fun SettingsCard(
+     modifier: Modifier = Modifier,
+     position: CardPosition = CardPosition.SINGLE,
+-    outerShape: Dp = 20.dp,
+-    innerShape: Dp = 6.dp,
++    outerShape: Dp = 22.dp,
++    innerShape: Dp = 8.dp,
+     useSurface: Boolean = false,
+     containerColor: Color? = null,
+     content: @Composable ColumnScope.() -> Unit
+@@ -41,13 +41,12 @@ fun SettingsCard(
+     val hasBg = LauncherPreferences.PREF_LAUNCHER_BACKGROUND_PATH != null
+     val isMatte = LauncherPreferences.PREF_LIQUID_GLASS_ELEMENTS_ENABLED
+ 
+-    val cardColor = containerColor ?: if (useSurface) {
+-        if (isMatte) MaterialTheme.colorScheme.surface.copy(alpha = 0.4f)
+-        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
++    val cardColor = containerColor ?: if (isMatte) {
++        MaterialTheme.colorScheme.surface.copy(alpha = 0.4f)
++    } else if (hasBg) {
++        MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.75f)
+     } else {
+-        if (isMatte) MaterialTheme.colorScheme.surface.copy(alpha = 0.4f)
+-        else if (hasBg) MaterialTheme.colorScheme.surface.copy(alpha = 0.3f)
+-        else MaterialTheme.colorScheme.background
++        MaterialTheme.colorScheme.surfaceContainer
+     }
+ 
+     Surface(
+@@ -60,6 +59,7 @@ fun SettingsCard(
+             bottomEnd = bottomRadius
+         ),
+         color = cardColor,
++        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)),
+         content = {
+             Box(modifier = Modifier.fillMaxWidth()) {
+                 if (isMatte) {
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/layouts/SettingsShared.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/layouts/SettingsShared.kt
+index ca504d2..1eca729 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/layouts/SettingsShared.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/layouts/SettingsShared.kt
+@@ -76,8 +76,8 @@ fun SettingsScreenWrapper(
+                             alpha = backButtonAlpha
+                         },
+                     shape = CircleShape,
+-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f * backButtonAlpha),
+-                    tonalElevation = 4.dp
++                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f * backButtonAlpha),
++                    tonalElevation = 0.dp
+                 ) {
+                     Row(
+                         verticalAlignment = Alignment.CenterVertically,
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/LauncherPreferences.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/LauncherPreferences.kt
-index ed84827..be5e660 100644
+index ed84827..05d1121 100644
 --- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/LauncherPreferences.kt
 +++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/LauncherPreferences.kt
 @@ -171,6 +171,21 @@ object LauncherPreferences {
@@ -5283,7 +5626,22 @@ index ed84827..be5e660 100644
      @JvmField
      var PREF_THEME = "system"
  
-@@ -426,6 +470,11 @@ object LauncherPreferences {
+@@ -378,7 +422,13 @@ object LauncherPreferences {
+         val isDevicePowerful = isDevicePowerful(ctx)
+         val pref = DEFAULT_PREF ?: return
+ 
+-        PREF_RENDERER = pref.getString("renderer", "opengles3_ltw") ?: "opengles2"
++        if (!pref.getBoolean("proo_mobileglues_default", false)) {
++            pref.edit(commit = true) {
++                putString("renderer", "mobileglues")
++                putBoolean("proo_mobileglues_default", true)
++            }
++        }
++        PREF_RENDERER = pref.getString("renderer", "mobileglues") ?: "mobileglues"
+         PREF_GRAPHICS_BACKEND = pref.getString("preferredGraphicsBackend", "default") ?: "default"
+         PREF_DRIVER = pref.getString("driver", "default") ?: "default"
+         PREF_BUTTONSIZE = pref.getInt("buttonscale", 100).toFloat()
+@@ -426,6 +476,11 @@ object LauncherPreferences {
          PREF_RECORD_MIC_SOUND = pref.getBoolean("record_mic_sound", false)
          PREF_AUTO_SAVE_TO_GALLERY = pref.getBoolean("auto_save_to_gallery", false)
          PREF_RECORD_RESOLUTION_RATIO = pref.getInt("record_resolution_ratio", 100)
@@ -5295,7 +5653,7 @@ index ed84827..be5e660 100644
          PREF_VSYNC_IN_ZINK = pref.getBoolean("vsync_in_zink", true)
          PREF_FULLSCREEN_LAUNCHER = pref.getBoolean("fullscreen_launcher", true)
          PREF_PORTRAIT_MODE = pref.getBoolean("portrait_mode", false)
-@@ -441,6 +490,10 @@ object LauncherPreferences {
+@@ -441,6 +496,10 @@ object LauncherPreferences {
          PREF_ALSOFT_FORCE_OPENSL = pref.getBoolean("alsoftForceOpenSL", false)
          PREF_SHOW_MEMORY_WARNING_DIALOG = pref.getBoolean("showMemoryWarning", true)
          PREF_SCREEN_TRANSITION = pref.getString("screen_transition", "bounce") ?: "none"
@@ -5306,7 +5664,7 @@ index ed84827..be5e660 100644
          PREF_THEME = pref.getString("app_theme", "system") ?: "system"
          PREF_THEME_TYPE = pref.getString("app_theme_type", "tonal") ?: "tonal"
          PREF_LANGUAGE = pref.getString("app_language", "en") ?: "en"
-@@ -518,6 +571,19 @@ object LauncherPreferences {
+@@ -518,6 +577,19 @@ object LauncherPreferences {
          PREF_SHOW_FPS = pref.getBoolean("show_fps", false)
          PREF_SHOW_MEMORY = pref.getBoolean("show_memory", false)
          PREF_SKIN_ANIMATION = pref.getString("skin_animation", "NewIdle") ?: "NewIdle"
@@ -5326,6 +5684,78 @@ index ed84827..be5e660 100644
  
          val recentBgs = pref.getString("recent_launcher_backgrounds", "") ?: ""
          PREF_RECENT_LAUNCHER_BACKGROUNDS = if (recentBgs.isEmpty()) mutableListOf() else recentBgs.split(";").toMutableList()
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/PreferenceComponents.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/PreferenceComponents.kt
+index 31eee43..ab9ff86 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/PreferenceComponents.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/PreferenceComponents.kt
+@@ -3,6 +3,8 @@ package com.ashmeet.hyperlauncher.screens.settings.preferences
+ import android.graphics.BitmapFactory
+ import androidx.compose.foundation.Image
+ import androidx.compose.foundation.clickable
++import androidx.compose.foundation.background
++import androidx.compose.ui.draw.clip
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.Spacer
+@@ -175,22 +177,30 @@ fun SettingsActionItem(
+         verticalAlignment = Alignment.CenterVertically
+     ) {
+         if (icon != null || iconPainter != null) {
+-            if (icon != null) {
+-                Icon(
+-                    imageVector = icon,
+-                    contentDescription = null,
+-                    modifier = Modifier.size(28.dp),
+-                    tint = if (tintIcon) MaterialTheme.colorScheme.onSurface else Color.Unspecified
+-                )
+-            } else {
+-                Icon(
+-                    painter = iconPainter!!,
+-                    contentDescription = null,
+-                    modifier = Modifier.size(28.dp),
+-                    tint = if (tintIcon) MaterialTheme.colorScheme.onSurface else Color.Unspecified
+-                )
++            androidx.compose.foundation.layout.Box(
++                modifier = Modifier
++                    .size(44.dp)
++                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
++                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
++                contentAlignment = Alignment.Center
++            ) {
++                if (icon != null) {
++                    Icon(
++                        imageVector = icon,
++                        contentDescription = null,
++                        modifier = Modifier.size(24.dp),
++                        tint = if (tintIcon) MaterialTheme.colorScheme.primary else Color.Unspecified
++                    )
++                } else {
++                    Icon(
++                        painter = iconPainter!!,
++                        contentDescription = null,
++                        modifier = Modifier.size(24.dp),
++                        tint = if (tintIcon) MaterialTheme.colorScheme.primary else Color.Unspecified
++                    )
++                }
+             }
+-            Spacer(modifier = Modifier.width(20.dp))
++            Spacer(modifier = Modifier.width(16.dp))
+         }
+         Column(modifier = Modifier.weight(1f)) {
+             TitleAndSummary(title = title, summary = summary)
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/PreferenceDialogs.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/PreferenceDialogs.kt
+index e5d837f..8d6f456 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/PreferenceDialogs.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/settings/preferences/PreferenceDialogs.kt
+@@ -127,7 +127,7 @@ fun SingleChoiceDialog(
+                 if (tempValue == "mobileglues") {
+                     Spacer(modifier = Modifier.height(8.dp))
+                     Text(
+-                        text = "Warning: MobileGlues does not support 26.3. Please switch to LTW.",
++                        text = "MobileGlues is the default. On 26.3 and newer the launcher switches to LTW automatically.",
+                         color = MaterialTheme.colorScheme.error,
+                         style = MaterialTheme.typography.bodyMedium
+                     )
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/skin/server/OfflineYggdrasilServer.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/skin/server/OfflineYggdrasilServer.kt
 index bd5e2ce..b1e1188 100644
 --- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/skin/server/OfflineYggdrasilServer.kt
@@ -5801,10 +6231,54 @@ index 298d154..683bc6a 100644
              "bounce", "jelly_bounce" -> transaction.setCustomAnimations(R.anim.bounce_enter, R.anim.bounce_exit, R.anim.bounce_pop_enter, R.anim.bounce_pop_exit)
          }
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/utils/jre/GameRunner.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/utils/jre/GameRunner.kt
-index 46fe417..034bc83 100644
+index 46fe417..6c59bee 100644
 --- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/utils/jre/GameRunner.kt
 +++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/utils/jre/GameRunner.kt
-@@ -240,7 +240,7 @@ object GameRunner {
+@@ -93,6 +93,19 @@ object GameRunner {
+         return DateUtils.dateBefore(DateUtils.getOriginalReleaseDate(version), 2025, 1, 7)
+     }
+ 
++    private fun isMobileGluesUnsupported(versionId: String): Boolean {
++        return try {
++            val raw = HyperUtils.getVersionInfo(versionId, true)
++            val base = raw?.inheritsFrom ?: raw?.id ?: versionId
++            val m = Regex("^(\\d+)\\.(\\d+)").find(base) ?: return false
++            val major = m.groupValues[1].toInt()
++            val minor = m.groupValues[2].toInt()
++            major > 26 || (major == 26 && minor >= 3)
++        } catch (_: Exception) {
++            false
++        }
++    }
++
+     private fun isCompatContext(version: JVersionList.Version): Boolean {
+         return DateUtils.dateBefore(DateUtils.getOriginalReleaseDate(version), 2021, 3, 9)
+     }
+@@ -221,7 +234,22 @@ object GameRunner {
+                 }
+             }
+ 
+-            val isGl4es = renderer is GLESRenderSpec.GL4ESRenderSpec
++            // MobileGlues is the default renderer; fall back where it can't work (old versions / 26.3+).
++            if (renderer is GLESRenderSpec.MobileGluesRenderSpec) {
++                if (isCompatContext(versionInfo) && !hasAngelica(gamedir)) {
++                    val gl4es = GameRenderer.getKnownRenderer(Renderers.GL4ES_RENDERER)
++                    if (gl4es != null && gl4es.compatibleDevice(activity)) {
++                        gameRenderer.currentRenderer = gl4es
++                    }
++                } else if (isMobileGluesUnsupported(versionId)) {
++                    val ltwFallback = GameRenderer.getKnownRenderer(Renderers.LTW_RENDERER)
++                    if (ltwFallback != null && ltwFallback.compatibleDevice(activity)) {
++                        gameRenderer.currentRenderer = ltwFallback
++                    }
++                }
++            }
++
++            val isGl4es = gameRenderer.currentRenderer is GLESRenderSpec.GL4ESRenderSpec
+             val ltw = GameRenderer.getKnownRenderer(Renderers.LTW_RENDERER)
+             val ltwSupported = ltw != null && ltw.compatibleDevice(activity)
+ 
+@@ -240,12 +268,12 @@ object GameRunner {
  
          DiscordRpcManager.startRpc(
              "Playing Minecraft ($versionId)",
@@ -5813,7 +6287,13 @@ index 46fe417..034bc83 100644
          )
  
          GameRenderer.releaseCache()
-@@ -368,6 +368,14 @@ object GameRunner {
+ 
+-        val isLtw = renderer is GLESRenderSpec.LTWRenderSpec
++        val isLtw = gameRenderer.currentRenderer is GLESRenderSpec.LTWRenderSpec
+ 
+         if (isLtw && checkRenderDistance(versionInfo, gamedir)) {
+             if (showDialog(activity, R.string.ltw_render_distance_warning_msg)) return
+@@ -368,6 +396,14 @@ object GameRunner {
          javaArgList.add("-Dorg.lwjgl.freetype.libname=" + HyperUtils.NATIVE_LIB_DIR + "/libfreetype.so")
          javaArgList.add("-DZstdNativePath=" + HyperUtils.NATIVE_LIB_DIR + "/libzstd-jni-1.5.7-6-dhcompat.so")
          HyperUtils.applyFCLPluginHooks(javaArgList, instance.getGameDirectory())
