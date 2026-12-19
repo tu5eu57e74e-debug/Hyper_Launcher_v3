@@ -2428,6 +2428,19 @@ index b8b55b1..f0dc2a9 100644
 +        ModrinthService.getProjectVersions(projectId)
      }
  }
+diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/activity/BaseActivity.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/activity/BaseActivity.kt
+index 8496cdd..a7f1e15 100644
+--- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/activity/BaseActivity.kt
++++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/activity/BaseActivity.kt
+@@ -49,7 +49,7 @@ abstract class BaseActivity : AppCompatActivity() {
+         requestedOrientation = if (com.ashmeet.hyperlauncher.screens.settings.preferences.LauncherPreferences.PREF_PORTRAIT_MODE) {
+             ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+         } else {
+-            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
++            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+         }
+     }
+ 
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/activity/ExitActivity.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/activity/ExitActivity.kt
 index 04b264f..fca966a 100644
 --- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/activity/ExitActivity.kt
@@ -4990,7 +5003,7 @@ index 7552a8d..1540dfb 100644
                          onClick = { (context as? Activity)?.let { HyperUtils.openURL(it, "https://github.com/hollowlauncher/Hyper_Launcher_v3/blob/master/README.md") } }
                      )
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/launcher/LauncherScreen.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/launcher/LauncherScreen.kt
-index aa8ba53..3782b94 100644
+index aa8ba53..014a4a7 100644
 --- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/launcher/LauncherScreen.kt
 +++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/launcher/LauncherScreen.kt
 @@ -7,19 +7,22 @@ import androidx.fragment.app.FragmentContainerView
@@ -5061,7 +5074,7 @@ index aa8ba53..3782b94 100644
              }
          }
          ProgressKeeper.addTaskCountListener(listener)
-@@ -99,89 +98,101 @@ fun PojavLauncherScreen(
+@@ -99,94 +98,91 @@ fun PojavLauncherScreen(
          Box(modifier = Modifier.fillMaxSize()) {
              LauncherBackground()
  
@@ -5069,7 +5082,7 @@ index aa8ba53..3782b94 100644
 +            // The home screen has its own side bar, and the header is drawn over its top edge
 +            val isHome = isFileManagerVisible
 +            val isPortrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
-+            val headerHeight = if (isHome) ProoHeaderHeight else 56.dp
++            val headerHeight = ProoHeaderHeight
 +
 +            Box(
                  modifier = Modifier
@@ -5113,29 +5126,16 @@ index aa8ba53..3782b94 100644
 -                                .fillMaxSize()
 -                                .backgroundGlass(blur = 30, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.2f), enabled = true)
 -                        )
-+                    if (!isHome) {
-+                        if (liquidGlassElementsEnabled) {
-+                            Box(
-+                                modifier = Modifier
-+                                    .fillMaxSize()
-+                                    .backgroundGlass(blur = 30, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.2f), enabled = true)
-+                            )
-+                        } else {
-+                            Box(
-+                                modifier = Modifier
-+                                    .fillMaxSize()
-+                                    .background(if (launcherBgPath != null) Color.Transparent else MaterialTheme.colorScheme.surface.copy(alpha = 0.1f))
-+                            )
-+                        }
-                     } else {
+-                    } else {
 -                        Box(
++                    run {
 +                        Column(
                              modifier = Modifier
 -                                .fillMaxSize()
 -                                .background(if (launcherBgPath != null) Color.Transparent else MaterialTheme.colorScheme.surface.copy(alpha = 0.1f))
 -                        )
 +                                .align(Alignment.CenterStart)
-+                                .padding(start = 14.dp)
++                                .padding(start = 18.dp)
 +                        ) {
 +                            Text(
 +                                text = "PRoo Launcher",
@@ -5156,23 +5156,11 @@ index aa8ba53..3782b94 100644
 -                        modifier = Modifier.fillMaxHeight().wrapContentWidth(),
 -                        hideDivider = taskCount > 0,
 -                        containerColor = Color.Transparent
-+                        modifier = if (isHome) {
-+                            Modifier
-+                                .align(Alignment.CenterEnd)
-+                                .padding(top = 8.dp, bottom = 8.dp, end = 14.dp)
-+                                .width(200.dp)
-+                                .fillMaxHeight()
-+                                .clip(RoundedCornerShape(14.dp))
-+                        } else {
-+                            Modifier.fillMaxHeight().wrapContentWidth()
-+                        },
-+                        hideDivider = isHome || taskCount > 0,
-+                        containerColor = if (isHome) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent
-                     )
- 
+-                    )
+-
 -                    Row(
--                        modifier = Modifier
--                            .align(Alignment.CenterEnd)
+                         modifier = Modifier
+                             .align(Alignment.CenterEnd)
 -                    ) {
 -                        val configuration = LocalConfiguration.current
 -                        val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
@@ -5219,18 +5207,34 @@ index aa8ba53..3782b94 100644
 -                                }
 -                            }
 -                        }
--
++                            .padding(top = 8.dp, bottom = 8.dp, end = if (isHome) 14.dp else 66.dp)
++                            .width(200.dp)
++                            .fillMaxHeight()
++                            .clip(RoundedCornerShape(14.dp)),
++                        hideDivider = true,
++                        containerColor = MaterialTheme.colorScheme.surfaceContainer
++                    )
+ 
 +                    if (!isHome) {
                          IconButton(
                              onClick = onSettingsClick,
 -                            modifier = Modifier.size(56.dp)
 +                            modifier = Modifier
 +                                .align(Alignment.CenterEnd)
-+                                .size(56.dp)
++                                .padding(end = 14.dp)
++                                .size(44.dp)
++                                .clip(RoundedCornerShape(14.dp))
++                                .background(MaterialTheme.colorScheme.surfaceContainer)
                          ) {
                              Icon(
                                  imageVector = MaterialIconUtil.getIconVector(settingsIconRes),
-@@ -201,23 +212,6 @@ fun PojavLauncherScreen(
+                                 contentDescription = translatedText("Settings"),
+-                                tint = MaterialTheme.colorScheme.onSurface
++                                tint = MaterialTheme.colorScheme.primary
+                             )
+                         }
+                     }
+@@ -201,23 +197,6 @@ fun PojavLauncherScreen(
                          trackColor = if (launcherBgPath != null) Color.Transparent else  MaterialTheme.colorScheme.surface.copy(alpha = 0.1f)
                      )
                  }
@@ -5302,10 +5306,97 @@ index 482b5c4..2b52065 100644
                                      )
                                      if (!isAvailable && !isHyperClientLoading) {
 diff --git a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/recorder/RecordingsGalleryScreen.kt b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/recorder/RecordingsGalleryScreen.kt
-index 119bb69..ef2670f 100644
+index 119bb69..58a7198 100644
 --- a/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/recorder/RecordingsGalleryScreen.kt
 +++ b/Hyper_Launcher_v3/src/main/java/com/ashmeet/hyperlauncher/screens/recorder/RecordingsGalleryScreen.kt
-@@ -980,7 +980,7 @@ private fun saveToGallery(context: Context, file: File) {
+@@ -133,7 +133,7 @@ fun RecordingsGalleryScreen(
+     val panelColor = if (isLiquidGlass) {
+         MaterialTheme.colorScheme.surface.copy(alpha = 0.3f)
+     } else {
+-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
++        MaterialTheme.colorScheme.surfaceContainerLow
+     }
+ 
+ 
+@@ -146,14 +146,10 @@ fun RecordingsGalleryScreen(
+         Surface(
+             modifier = Modifier
+                 .fillMaxSize()
+-                .padding(16.dp),
+-            shape = RoundedCornerShape(32.dp),
+-            color = if (isLiquidGlass) {
+-                MaterialTheme.colorScheme.surface.copy(alpha = 0.4f)
+-            } else {
+-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
+-            },
+-            tonalElevation = 2.dp
++                .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
++            shape = RoundedCornerShape(22.dp),
++            color = Color.Transparent,
++            tonalElevation = 0.dp
+         ) {
+             Box(
+                 modifier = Modifier
+@@ -206,7 +202,7 @@ fun RecordingsGalleryScreen(
+                                 modifier = Modifier
+                                     .fillMaxWidth()
+                                     .weight(1.2f),
+-                                shape = RoundedCornerShape(24.dp),
++                                shape = RoundedCornerShape(22.dp),
+                                 color = panelColor,
+                                 tonalElevation = 0.dp
+                             ) {
+@@ -233,7 +229,7 @@ fun RecordingsGalleryScreen(
+                                 modifier = Modifier
+                                     .fillMaxWidth()
+                                     .weight(1f),
+-                                shape = RoundedCornerShape(24.dp),
++                                shape = RoundedCornerShape(22.dp),
+                                 color = panelColor,
+                                 tonalElevation = 0.dp
+                             ) {
+@@ -265,7 +261,7 @@ fun RecordingsGalleryScreen(
+                                 modifier = Modifier
+                                     .weight(1f)
+                                     .fillMaxHeight(),
+-                                shape = RoundedCornerShape(24.dp),
++                                shape = RoundedCornerShape(22.dp),
+                                 color = panelColor,
+                                 tonalElevation = 0.dp
+                             ) {
+@@ -290,7 +286,7 @@ fun RecordingsGalleryScreen(
+                                 modifier = Modifier
+                                     .weight(1.3f)
+                                     .fillMaxHeight(),
+-                                shape = RoundedCornerShape(24.dp),
++                                shape = RoundedCornerShape(22.dp),
+                                 color = panelColor,
+                                 tonalElevation = 0.dp
+                             ) {
+@@ -368,17 +364,18 @@ fun RecordingListItemCard(
+     }
+ 
+     val cardColor = if (isSelected) {
+-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
++        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+     } else {
+-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isLiquidGlass) 0.4f else 0.2f)
++        MaterialTheme.colorScheme.surfaceContainer
+     }
+ 
+     Surface(
+         modifier = Modifier
+             .fillMaxWidth()
+-            .clip(RoundedCornerShape(16.dp))
++            .clip(RoundedCornerShape(18.dp))
+             .clickable(onClick = onClick),
+-        shape = RoundedCornerShape(16.dp),
++        shape = RoundedCornerShape(18.dp),
++        border = if (isSelected) androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+         color = cardColor,
+         tonalElevation = 0.dp
+     ) {
+@@ -980,7 +977,7 @@ private fun saveToGallery(context: Context, file: File) {
              put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
              put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
